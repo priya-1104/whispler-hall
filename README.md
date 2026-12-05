@@ -86,17 +86,16 @@ npm run build
 
 ## GitHub & GitHub Pages Deployment
 
-1. Create a public GitHub repository named `whisper-hall-2d-horror-game`.
-2. Link your local repository and push the `main` branch:
+1. Push the `main` branch to `priya-1104/whisper-hall`:
 
 ```bash
-git remote add origin https://github.com/YOUR_USERNAME/whisper-hall-2d-horror-game.git
+git remote add origin https://github.com/priya-1104/whisper-hall.git
 git push -u origin main
 ```
 
-3. Enable GitHub Pages in your repository under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
-4. The included `.github/workflows/deploy.yml` workflow will automatically build (`npm run build`) and publish `dist/` to:
+2. Enable GitHub Pages in your repository under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+3. The included `.github/workflows/deploy.yml` workflow builds (`npm run build`) with Vite base `/whisper-hall/` and publishes `dist/` to:
 
 ```text
-https://YOUR_USERNAME.github.io/whisper-hall-2d-horror-game/
+https://priya-1104.github.io/whisper-hall/
 ```
