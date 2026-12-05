@@ -1,0 +1,138 @@
+export type GameScreenState =
+  | 'TITLE_MENU'
+  | 'PLAYING'
+  | 'PAUSED'
+  | 'VICTORY'
+  | 'GAME_OVER';
+
+export type WhisperDirection = 'LEFT' | 'RIGHT' | 'FORWARD' | 'BACKWARD';
+
+export interface Vec2 {
+  x: number;
+  y: number;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface Obstacle extends Rect {
+  kind: 'wall' | 'pillar' | 'gurney' | 'locker' | 'crate';
+  label?: string;
+}
+
+export interface CeilingLight {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  color: 'blue' | 'red' | 'amber';
+  flickerSpeed: number;
+  dutyCycle: number; // 0..1 proportion of time lit
+  phase: number;
+}
+
+export interface CorridorDoor extends Rect {
+  id: string;
+  label: string;
+  isTrueExit: boolean;
+  isLocked?: boolean;
+  emitsFalseWhisper?: boolean;
+  facing: 'up' | 'down' | 'left' | 'right';
+  inspected?: boolean;
+}
+
+export interface WhisperWaypoint {
+  id: string;
+  x: number;
+  y: number;
+  order: number;
+  isFalse?: boolean;
+  hintText?: string;
+}
+
+export interface MovingBlocker {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  waypoints: Vec2[];
+  currentWaypoint: number;
+  speed: number;
+  patrolForward: boolean;
+  kind: 'stalker' | 'gate' | 'phantom';
+  damage: number;
+  pauseTimer: number;
+}
+
+export interface ShadowApparition {
+  id: string;
+  x: number;
+  y: number;
+  driftVx: number;
+  driftVy: number;
+  alpha: number;
+  active: boolean;
+  cooldown: number;
+}
+
+export interface LevelConfig {
+  id: number;
+  name: string;
+  subtitle: string;
+  description: string;
+  worldWidth: number;
+  worldHeight: number;
+  singleScreen: boolean;
+  timeLimitSeconds: number | null; // null = no time pressure (Level 1)
+  playerStart: Vec2;
+  playerStartAngle: number;
+  obstacles: Obstacle[];
+  doors: CorridorDoor[];
+  ceilingLights: CeilingLight[];
+  whisperWaypoints: WhisperWaypoint[];
+  movingBlockers: MovingBlocker[];
+  shadows: ShadowApparition[];
+  puddles: Array<{ x: number; y: number; rx: number; ry: number }>;
+  windows?: Array<{ x: number; y: number; w: number; h: number }>;
+  tutorialPrompts?: Array<{
+    id: string;
+    x: number;
+    y: number;
+    radius: number;
+    text: string;
+  }>;
+}
+
+export interface WhisperTelemetry {
+  direction: WhisperDirection;
+  strength: number; // 0..1
+  isMisleadingNearby: boolean;
+  activePulseAge: number; // 0..1 animation decay
+  hintPrompt: string | null;
+}
+
+export interface HudSnapshot {
+  levelId: number;
+  levelName: string;
+  health: number;
+  maxHealth: number;
+  timeRemaining: number | null; // null if untimed
+  elapsedTime: number;
+  whisper: WhisperTelemetry;
+  interactPrompt: string | null;
+  statusBanner: string | null;
+  trueWhispersFollowed: number;
+  damageFlash: number;
+}
+
+export interface LevelResult {
+  levelId: number;
+  levelName: string;
+  elapsedTime: number;
+  healthRemaining: number;
+  reason?: string;
+}

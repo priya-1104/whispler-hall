@@ -1,11 +1,102 @@
-<div align="center">
+# WHISPER HALL — 2D Horror Survival Game (G0226)
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+An atmospheric 2D psychological horror survival game built with HTML5 Canvas, TypeScript, Tailwind CSS, and the Web Audio API. Follow faint directional whispers through a dark abandoned corridor, distinguish true echoes from crimson mimic traps, evade patrolling shadow blockers, and escape before darkness consumes you.
 
-  <h1>Built with AI Studio</h2>
+---
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Core Gameplay & Mechanics
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **Spatial Directional Whispers (Web Audio API + Visual Ripples)**:
+  - True whispers emit steady pale-blue acoustic echoes that pan left/right in stereo and shift tonal clarity depending on whether you face **Ahead**, **Left**, **Right**, or **Behind** relative to the exit path.
+  - Visual directional arcs and the HUD Whisper Compass ensure the game remains 100% playable even when audio is muted.
+- **Dynamic Flashlight & Darkness Masking**:
+  - Real-time 2D lighting layer with a smooth directional flashlight cone, close-range awareness halo, flickering dim-blue and emergency-red ceiling fixtures, drifting fog, and dust particles.
+- **Mysterious Shadows & Moving Blockers**:
+  - Gaunt background silhouettes materialize in peripheral corridors and vanish when caught in your flashlight beam.
+  - Patrolling shadow blockers guard corridor choke points in Level 2 and deal health damage on contact.
+- **Misleading Mimic Whispers**:
+  - Cursed decoy doors in Level 2 emit raspy, erratic crimson whispers to lure survivors into traps.
 
-</div>
+---
+
+## Levels
+
+1. **Level 1 — Whisper Training**
+   - Single-screen quarantine corridor with **no time limit**.
+   - Teaches player movement, flashlight aiming, directional whisper tracking, and door interaction (`E`) around simple obstacles.
+2. **Level 2 — The Haunted Corridor**
+   - Multi-wing scrolling corridor with a **95-second survival timer**, power-outage surges, patrolling moving blockers, background shadow apparitions, and dynamically assigned exit wings guarded by misleading crimson mimic whispers.
+
+---
+
+## Player Controls
+
+| Input | Action |
+| :--- | :--- |
+| `W A S D` or `Arrow Keys` | Move survivor |
+| `Mouse Pointer` | Aim flashlight beam |
+| `E` or `Space` | Inspect / open nearby door |
+| `M` | Toggle sound mute / unmute |
+| `R` | Restart current level |
+| `ESC` | Pause / Resume game |
+| **Mobile Touch** | Virtual analog thumb pad (left) + `Open (E)` button (right) |
+
+---
+
+## Project Structure
+
+```text
+whisper-hall-2d-horror-game/
+├── .github/workflows/
+│   └── deploy.yml          # GitHub Pages automated deployment workflow
+├── index.html              # HTML entry point & horror typography
+├── src/
+│   ├── App.tsx             # Game state machine & input controller
+│   ├── index.css           # Tailwind CSS & horror animations
+│   ├── assets/images/      # Atmospheric corridor backdrop art
+│   ├── components/
+│   │   ├── GameHUD.tsx         # Health, timer, whisper compass, controls
+│   │   ├── MenuOverlays.tsx    # Title menu, level select, pause, victory, game over
+│   │   └── MobileControls.tsx  # Responsive on-screen touch controls
+│   └── game/
+│       ├── audio.ts        # Procedural Web Audio API spatial horror synthesizer
+│       ├── engine.ts       # HTML5 Canvas 2D renderer, lighting, AI & collision
+│       ├── levels.ts       # Level 1 & Level 2 corridor maps and entities
+│       └── types.ts        # TypeScript game interfaces
+├── vite.config.ts          # Configured with relative base ('./') for GitHub Pages
+└── package.json
+```
+
+---
+
+## Local Development
+
+```bash
+npm install
+npm run dev
+```
+
+Build static production bundle (zero backend required):
+
+```bash
+npm run build
+```
+
+---
+
+## GitHub & GitHub Pages Deployment
+
+1. Create a public GitHub repository named `whisper-hall-2d-horror-game`.
+2. Link your local repository and push the `main` branch:
+
+```bash
+git remote add origin https://github.com/YOUR_USERNAME/whisper-hall-2d-horror-game.git
+git push -u origin main
+```
+
+3. Enable GitHub Pages in your repository under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+4. The included `.github/workflows/deploy.yml` workflow will automatically build (`npm run build`) and publish `dist/` to:
+
+```text
+https://YOUR_USERNAME.github.io/whisper-hall-2d-horror-game/
+```
