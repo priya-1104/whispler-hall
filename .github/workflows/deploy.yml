@@ -40,6 +40,12 @@ jobs:
       - name: Build static bundle
         run: npm run build
 
+      - name: Verify production bundle
+        run: |
+          test -f dist/index.html
+          grep -q "/whisper-hall/assets/" dist/index.html
+          ! grep -q "src/main.tsx" dist/index.html
+
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
         with:
