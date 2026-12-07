@@ -13,19 +13,43 @@ import {
 } from 'lucide-react';
 import corridorBackdrop from '../assets/images/whisper_hall_corridor_1796485711752.jpg';
 import { LEVEL_METADATA } from '../game/levels';
-import type { GameScreenState, LevelResult } from '../game/types';
+import type { DifficultyMode, GameScreenState, LevelResult } from '../game/types';
 
 interface MenuOverlaysProps {
   screen: GameScreenState;
   selectedLevel: number;
+  difficulty: DifficultyMode;
   isMuted: boolean;
   lastResult: LevelResult | null;
   onSelectLevel: (levelId: number) => void;
+  onSelectDifficulty: (difficulty: DifficultyMode) => void;
   onStartGame: (levelId: number) => void;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
   onToggleMute: () => void;
+}
+
+const DIFFICULTY_OPTIONS: Array<{
+  id: DifficultyMode;
+  label: string;
+  hint: string;
+}> = [
+  { id: 'STORY', label: 'Cautious', hint: 'Slower stalker · Softer hearing' },
+  { id: 'SURVIVAL', label: 'Standard', hint: 'Balanced senses · Checks 2 spots' },
+  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Keen beam sight · Relentless hunt' },
+];
+
+function formatDifficultyLabel(diff?: DifficultyMode): string {
+  switch (diff) {
+    case 'STORY':
+      return 'Cautious';
+    case 'NIGHTMARE':
+      return 'Nightmare';
+    case 'SURVIVAL':
+    default:
+      return 'Standard';
+  }
 }
 
 function formatDuration(seconds: number): string {
@@ -38,9 +62,11 @@ function formatDuration(seconds: number): string {
 export function MenuOverlays({
   screen,
   selectedLevel,
+  difficulty,
   isMuted,
   lastResult,
   onSelectLevel,
+  onSelectDifficulty,
   onStartGame,
   onResume,
   onRestart,
@@ -116,8 +142,39 @@ export function MenuOverlays({
               the hall claims you.
             </p>
 
+            {/* Difficulty Mode Selection */}
+            <div className="mt-6">
+              <div className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                Threat Difficulty
+              </div>
+              <div className="mt-2 grid max-w-xl grid-cols-3 gap-2">
+                {DIFFICULTY_OPTIONS.map((opt) => {
+                  const active = difficulty === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onSelectDifficulty(opt.id)}
+                      className={`border px-3 py-2 text-left transition-colors ${
+                        active
+                          ? opt.id === 'NIGHTMARE'
+                            ? 'border-red-500/80 bg-red-950/40 text-white'
+                            : 'border-sky-400/80 bg-[#0E1726]/90 text-white'
+                          : 'border-slate-800/90 bg-[#0B0E14]/80 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="text-xs font-semibold">{opt.label}</div>
+                      <div className="mt-0.5 text-[10px] text-slate-400 leading-tight">
+                        {opt.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {/* Primary Actions */}
-            <div className="mt-7 flex flex-wrap items-center gap-4">
+            <div className="mt-6 flex flex-wrap items-center gap-4">
               <button
                 type="button"
                 onClick={() => onStartGame(selectedLevel)}
@@ -363,7 +420,7 @@ export function MenuOverlays({
           </p>
 
           {lastResult && (
-            <div className="mt-5 grid grid-cols-2 gap-3 border-y border-slate-800 py-4 text-xs">
+            <div className="mt-5 grid grid-cols-3 gap-3 border-y border-slate-800 py-4 text-xs">
               <div>
                 <div className="text-slate-400">Clear Time</div>
                 <div className="font-mono-tabular mt-1 text-base font-semibold text-white">
@@ -374,6 +431,12 @@ export function MenuOverlays({
                 <div className="text-slate-400">Health Left</div>
                 <div className="font-mono-tabular mt-1 text-base font-semibold text-sky-300">
                   {lastResult.healthRemaining}/100
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-400">Difficulty</div>
+                <div className="mt-1 text-sm font-semibold text-slate-200">
+                  {formatDifficultyLabel(lastResult.difficulty)}
                 </div>
               </div>
             </div>
@@ -432,6 +495,8 @@ export function MenuOverlays({
         {lastResult && (
           <div className="mt-5 border-y border-red-950/80 py-3 text-xs text-slate-300">
             <span>{lastResult.levelName}</span>
+            <span className="mx-2 text-slate-600">·</span>
+            <span>{formatDifficultyLabel(lastResult.difficulty)}</span>
             <span className="mx-2 text-slate-600">·</span>
             <span className="font-mono-tabular">
               Survived {formatDuration(lastResult.elapsedTime)}

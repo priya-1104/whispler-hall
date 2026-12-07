@@ -3,6 +3,7 @@ import { createLevel } from './levels';
 import type {
   BatteryPickup,
   CorridorDoor,
+  DifficultyMode,
   FlashlightBrightness,
   HidingSpot,
   HudSnapshot,
@@ -40,19 +41,28 @@ interface VisualRipple {
   isFalse: boolean;
 }
 
+type MonsterInvestigateReason = 'footsteps' | 'sound' | 'flashlight' | 'search';
+
 interface MonsterRuntime {
   active: boolean;
   x: number;
   y: number;
   angle: number;
+  headOffset: number;
   radius: number;
   state: MonsterAlertState;
   patrolIndex: number;
+  patrolPauseTimer: number;
   targetPos: Vec2;
+  searchTargets: Vec2[];
   searchTimer: number;
+  searchSpotWait: number;
   stepTimer: number;
   heartbeatTimer: number;
   growlCooldown: number;
+  spotAlertCooldown: number;
+  lastSoundTime: number;
+  investigateReason: MonsterInvestigateReason;
   sawPlayerHide: boolean;
   stridePhase: number;
 }
@@ -101,20 +111,28 @@ export class WhisperHallEngine {
     preHidePos: { x: 100, y: 300 },
   };
 
-  // Level 3 Hospital Monster
+  // Difficulty & Level 3 Hospital Monster
+  private difficulty: DifficultyMode = 'SURVIVAL';
   private monster: MonsterRuntime = {
     active: false,
     x: 0,
     y: 0,
     angle: Math.PI,
+    headOffset: 0,
     radius: 21,
     state: 'PATROL',
     patrolIndex: 0,
+    patrolPauseTimer: 0,
     targetPos: { x: 0, y: 0 },
+    searchTargets: [],
     searchTimer: 0,
+    searchSpotWait: 0,
     stepTimer: 0,
     heartbeatTimer: 0,
     growlCooldown: 0,
+    spotAlertCooldown: 0,
+    lastSoundTime: -10,
+    investigateReason: 'footsteps',
     sawPlayerHide: false,
     stridePhase: 0,
   };
@@ -222,14 +240,21 @@ export class WhisperHallEngine {
         x: m.start.x,
         y: m.start.y,
         angle: Math.PI,
+        headOffset: 0,
         radius: 21,
         state: 'PATROL',
         patrolIndex: 0,
+        patrolPauseTimer: 0,
         targetPos: { ...m.patrolWaypoints[0] },
+        searchTargets: [],
         searchTimer: 0,
+        searchSpotWait: 0,
         stepTimer: 0,
         heartbeatTimer: 0,
         growlCooldown: 0,
+        spotAlertCooldown: 0,
+        lastSoundTime: -10,
+        investigateReason: 'footsteps',
         sawPlayerHide: false,
         stridePhase: 0,
       };
@@ -273,7 +298,15 @@ export class WhisperHallEngine {
     this.emitHudSnapshot();
   }
 
-  public start(levelId?: number): void {
+  public setDifficulty(difficulty: DifficultyMode): void {
+    this.difficulty = difficulty;
+    this.emitHudSnapshot();
+  }
+
+  public start(levelId?: number, difficulty?: DifficultyMode): void {
+    if (difficulty) {
+      this.difficulty = difficulty;
+    }
     if (typeof levelId === 'number') {
       this.resetLevel(levelId);
     }
@@ -314,6 +347,13 @@ export class WhisperHallEngine {
     }
     this.player.flashlightOn = !this.player.flashlightOn;
     this.audio.playSwitchClick();
+    this.notifyMonsterNoise(
+      this.player.x,
+      this.player.y,
+      145,
+      'sound',
+      'Your flashlight click echoed in the hall...'
+    );
     this.emitHudSnapshot();
   }
 
@@ -327,6 +367,7 @@ export class WhisperHallEngine {
       this.player.flashlightOn = true;
     }
     this.audio.playSwitchClick();
+    this.notifyMonsterNoise(this.player.x, this.player.y, 130, 'sound');
     this.statusBanner =
       next === 'LOW'
         ? 'Flashlight: LOW (Stealth & battery saver)'
@@ -345,6 +386,7 @@ export class WhisperHallEngine {
     if (nextIdx === idx) return;
     this.player.flashlightBrightness = order[nextIdx];
     this.audio.playSwitchClick();
+    this.notifyMonsterNoise(this.player.x, this.player.y, 120, 'sound');
     this.emitHudSnapshot();
   }
 
@@ -370,14 +412,12 @@ export class WhisperHallEngine {
     this.statusBannerTimer = 4.5;
 
     // Power surge attracts the Hospital Shadow Monster to investigate!
-    if (this.monster.active) {
-      this.monster.state = 'INVESTIGATE';
-      this.monster.targetPos = {
-        x: this.level.powerPanel.x,
-        y: this.level.powerPanel.y - 45,
-      };
-      this.audio.playMonsterAlert(false);
-    }
+    this.notifyMonsterNoise(
+      this.level.powerPanel.x,
+      this.level.powerPanel.y - 45,
+      1200,
+      'sound'
+    );
     this.emitHudSnapshot();
   }
 
@@ -439,6 +479,7 @@ export class WhisperHallEngine {
       this.player.hidingSpot = null;
       this.player.flashlightOn = this.player.flashlightBattery > 0.2;
       this.audio.playDoorCreak(false);
+      this.notifyMonsterNoise(this.player.x, this.player.y, 200, 'sound');
       this.statusBanner = 'Stepped out of hiding.';
       this.statusBannerTimer = 2.0;
       this.emitHudSnapshot();
@@ -462,6 +503,7 @@ export class WhisperHallEngine {
     const panel = this.getNearbyPowerPanel();
     if (panel && !panel.solved) {
       this.audio.playSwitchClick();
+      this.notifyMonsterNoise(this.player.x, this.player.y, 210, 'sound');
       this.clearInputs();
       this.setPaused(true);
       this.callbacks.onOpenPuzzle?.();
@@ -486,9 +528,10 @@ export class WhisperHallEngine {
           this.monster.x - this.player.x,
           this.monster.y - this.player.y
         );
+        const senseMult = this.getDifficultyProfile().senseMult;
         const saw =
           this.monster.state === 'CHASE' &&
-          dist < 145 &&
+          dist < 155 * senseMult &&
           this.hasLineOfSight(
             this.monster.x,
             this.monster.y,
@@ -497,9 +540,17 @@ export class WhisperHallEngine {
           );
         this.monster.sawPlayerHide = saw;
         if (this.monster.state === 'CHASE' && !saw) {
-          this.monster.state = 'SEARCH_HIDING';
-          this.monster.searchTimer = 2.8;
-          this.monster.targetPos = { ...this.player.preHidePos };
+          this.beginSearchingNearbyHidingSpots(
+            this.player.preHidePos.x,
+            this.player.preHidePos.y
+          );
+        } else if (this.monster.state !== 'CHASE') {
+          this.notifyMonsterNoise(
+            this.player.preHidePos.x,
+            this.player.preHidePos.y,
+            195,
+            'sound'
+          );
         }
       }
 
@@ -514,6 +565,12 @@ export class WhisperHallEngine {
     if (!door) return;
 
     this.audio.playDoorCreak(door.isTrueExit && !door.isLocked);
+    this.notifyMonsterNoise(
+      door.x + door.w / 2,
+      door.y + door.h / 2,
+      290,
+      'sound'
+    );
 
     if (door.isTrueExit) {
       // Check Level 3 requirements (3 Access Cards + Emergency Power)
@@ -546,6 +603,7 @@ export class WhisperHallEngine {
         levelName: this.level.name,
         elapsedTime: this.elapsedTime,
         healthRemaining: Math.round(this.player.health),
+        difficulty: this.difficulty,
         cardsCollected: cards.filter((c) => c.collected).length,
         totalCards: cards.length,
       });
@@ -1017,22 +1075,15 @@ export class WhisperHallEngine {
         const inPuddle = this.isPlayerInPuddle();
         this.audio.playFootstep(inPuddle);
 
-        // Emit footstep noise to Hospital Shadow Monster
-        if (this.monster.active && this.monster.state === 'PATROL') {
-          const noiseRange = inPuddle ? 290 : 210;
-          const distToMonster = Math.hypot(
-            this.monster.x - this.player.x,
-            this.monster.y - this.player.y
-          );
-          if (distToMonster <= noiseRange) {
-            this.monster.state = 'INVESTIGATE';
-            this.monster.targetPos = { x: this.player.x, y: this.player.y };
-            if (this.monster.growlCooldown <= 0) {
-              this.audio.playMonsterAlert(false);
-              this.monster.growlCooldown = 4.0;
-            }
-          }
-        }
+        // Emit footstep noise to Hospital Shadow Monster (stronger when splashing)
+        const noiseRange = inPuddle ? 315 : 215;
+        this.notifyMonsterNoise(
+          this.player.x,
+          this.player.y,
+          noiseRange,
+          'footsteps',
+          inPuddle ? 'Your splash echoed down the corridor!' : undefined
+        );
       }
       if (!this.useMouseAim && mag > 0.1) {
         this.player.targetAngle = Math.atan2(moveY, moveX);
@@ -1180,6 +1231,7 @@ export class WhisperHallEngine {
         door.swingOpen = true;
         door.swingCooldown = 5;
         this.audio.playDoorCreak(false);
+        this.notifyMonsterNoise(cx, cy, 290, 'sound');
       } else if (door.swingOpen && dist > 195 && (door.swingCooldown ?? 0) <= 0) {
         door.swingOpen = false;
         door.swingCooldown = 3;
@@ -1194,10 +1246,11 @@ export class WhisperHallEngine {
       this.nextRandomEventIn = 10 + Math.random() * 8;
       const roll = Math.random();
       if (roll < 0.35) {
-        // Creepy patient room flatline beep
+        // Creepy patient room flatline beep draws nearby monster attention
         this.audio.playHospitalFlatline();
         this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
         this.statusBannerTimer = 2.5;
+        this.notifyMonsterNoise(this.player.x, this.player.y, 350, 'sound');
       } else if (roll < 0.7) {
         // Random spooky door opening automatically nearby
         const swinging = this.level.doors.filter((d) => d.isSwinging);
@@ -1205,6 +1258,12 @@ export class WhisperHallEngine {
           const pick = swinging[Math.floor(Math.random() * swinging.length)];
           pick.swingOpen = !pick.swingOpen;
           this.audio.playDoorCreak(false);
+          this.notifyMonsterNoise(
+            pick.x + pick.w / 2,
+            pick.y + pick.h / 2,
+            280,
+            'sound'
+          );
         }
       } else if (!this.jumpScareTriggered && this.elapsedTime > 18) {
         this.triggerJumpScare('A shadow lunged across your vision!');
@@ -1223,12 +1282,201 @@ export class WhisperHallEngine {
     this.statusBannerTimer = 2.6;
   }
 
+  private getDifficultyProfile(): {
+    speedMult: number;
+    chaseMult: number;
+    senseMult: number;
+    searchSpots: number;
+    searchPause: number;
+    patrolPause: number;
+    damage: number;
+    blockerMult: number;
+  } {
+    switch (this.difficulty) {
+      case 'STORY':
+        return {
+          speedMult: 0.84,
+          chaseMult: 0.85,
+          senseMult: 0.78,
+          searchSpots: 1,
+          searchPause: 0.85,
+          patrolPause: 1.0,
+          damage: 20,
+          blockerMult: 0.85,
+        };
+      case 'NIGHTMARE':
+        return {
+          speedMult: 1.15,
+          chaseMult: 1.17,
+          senseMult: 1.26,
+          searchSpots: 3,
+          searchPause: 1.15,
+          patrolPause: 0.32,
+          damage: 38,
+          blockerMult: 1.14,
+        };
+      case 'SURVIVAL':
+      default:
+        return {
+          speedMult: 1.0,
+          chaseMult: 1.0,
+          senseMult: 1.0,
+          searchSpots: 2,
+          searchPause: 1.0,
+          patrolPause: 0.65,
+          damage: 30,
+          blockerMult: 1.0,
+        };
+    }
+  }
+
+  private lerpAngle(current: number, target: number, t: number): number {
+    let diff = target - current;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    return current + diff * Math.min(1, t);
+  }
+
+  private notifyMonsterNoise(
+    x: number,
+    y: number,
+    baseRange: number,
+    reason: MonsterInvestigateReason,
+    bannerText?: string
+  ): void {
+    if (!this.monster.active) return;
+    const m = this.monster;
+    const diff = this.getDifficultyProfile();
+    const dist = Math.hypot(m.x - x, m.y - y);
+    const hasLOS = this.hasLineOfSight(m.x, m.y, x, y);
+    const effectiveRange = baseRange * diff.senseMult * (hasLOS ? 1.0 : 0.84);
+    if (dist > effectiveRange) return;
+
+    if (m.state === 'CHASE') {
+      // Refresh last known target if monster doesn't currently see the player directly
+      if (!this.hasLineOfSight(m.x, m.y, this.player.x, this.player.y)) {
+        m.targetPos = { x, y };
+        m.lastSoundTime = this.elapsedTime;
+      }
+      return;
+    }
+
+    // Do not interrupt a search right beside the monster unless sound is fresh & distinct
+    if (
+      m.state === 'SEARCH_HIDING' &&
+      this.elapsedTime - m.lastSoundTime < 1.1 &&
+      reason === 'footsteps'
+    ) {
+      return;
+    }
+
+    const wasPatrolling = m.state === 'PATROL';
+    m.state = 'INVESTIGATE';
+    m.targetPos = { x, y };
+    m.searchTargets = [];
+    m.searchSpotWait = 0;
+    m.patrolPauseTimer = 0;
+    m.investigateReason = reason;
+    m.lastSoundTime = this.elapsedTime;
+
+    if (m.growlCooldown <= 0) {
+      this.audio.playMonsterAlert(false);
+      m.growlCooldown = wasPatrolling ? 3.2 : 4.5;
+    }
+
+    if (bannerText && m.spotAlertCooldown <= 0) {
+      this.statusBanner = bannerText;
+      this.statusBannerTimer = 2.4;
+      m.spotAlertCooldown = 4.5;
+    }
+  }
+
+  private beginSearchingNearbyHidingSpots(centerX: number, centerY: number): void {
+    const m = this.monster;
+    const diff = this.getDifficultyProfile();
+    const queue: Vec2[] = [];
+
+    if (this.level.hidingSpots && this.level.hidingSpots.length > 0) {
+      const searchRadius = 350 * diff.senseMult;
+      const nearby = this.level.hidingSpots
+        .map((spot) => {
+          const sx = spot.x + spot.w / 2;
+          const sy = spot.y + spot.h / 2;
+          return {
+            sx,
+            sy,
+            d: Math.hypot(sx - centerX, sy - centerY),
+          };
+        })
+        .filter((item) => item.d <= searchRadius)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, diff.searchSpots);
+
+      for (const item of nearby) {
+        queue.push({ x: item.sx, y: item.sy });
+      }
+    }
+
+    if (queue.length === 0) {
+      queue.push({ x: centerX, y: centerY });
+    }
+
+    m.state = 'SEARCH_HIDING';
+    m.searchTargets = queue;
+    m.targetPos = { ...queue[0] };
+    m.searchSpotWait = diff.searchPause;
+    m.searchTimer = Math.max(2.6, queue.length * (1.8 + diff.searchPause));
+  }
+
+  private getFlashlightBeamSpot(): Vec2 | null {
+    const beamState = this.evaluateFlashlightBeam();
+    if (!beamState.active) return null;
+    const profile = this.getFlashlightProfile();
+    const ox = this.player.x;
+    const oy = this.player.y;
+    const dx = Math.cos(this.cachedAimAngle);
+    const dy = Math.sin(this.cachedAimAngle);
+    let closest = profile.range * 0.82;
+
+    for (const obs of this.level.obstacles) {
+      if (
+        obs.kind !== 'wall' &&
+        obs.kind !== 'pillar' &&
+        obs.kind !== 'elevator' &&
+        obs.kind !== 'locker'
+      ) {
+        continue;
+      }
+      const hit = this.rayIntersectAABB(
+        ox,
+        oy,
+        dx,
+        dy,
+        obs.x,
+        obs.y,
+        obs.w,
+        obs.h,
+        closest
+      );
+      if (hit < closest) closest = hit;
+    }
+
+    if (closest < 36) return null;
+    const clampDist = Math.max(24, closest - 18);
+    return {
+      x: ox + dx * clampDist,
+      y: oy + dy * clampDist,
+    };
+  }
+
   private updateHospitalMonster(dt: number): void {
     if (!this.monster.active || !this.level.hospitalMonster) return;
     const cfg = this.level.hospitalMonster;
     const m = this.monster;
+    const diff = this.getDifficultyProfile();
 
     if (m.growlCooldown > 0) m.growlCooldown -= dt;
+    if (m.spotAlertCooldown > 0) m.spotAlertCooldown -= dt;
 
     const dxP = this.player.x - m.x;
     const dyP = this.player.y - m.y;
@@ -1238,98 +1486,195 @@ export class WhisperHallEngine {
     if (distP < 650) {
       m.stepTimer -= dt;
       if (m.stepTimer <= 0) {
-        m.stepTimer = m.state === 'CHASE' ? 0.34 : 0.56;
+        m.stepTimer =
+          m.state === 'CHASE'
+            ? 0.33 / diff.chaseMult
+            : m.state === 'INVESTIGATE'
+              ? 0.45 / diff.speedMult
+              : 0.56 / diff.speedMult;
         const pan = Math.max(-0.95, Math.min(0.95, (m.x - this.player.x) / 420));
         const prox = Math.max(0.1, 1 - distP / 650);
         this.audio.playMonsterStep(pan, prox);
       }
     }
-    if (distP < 270) {
+    if (distP < 280) {
       m.heartbeatTimer -= dt;
       if (m.heartbeatTimer <= 0) {
-        m.heartbeatTimer = distP < 150 ? 0.52 : 0.85;
+        m.heartbeatTimer = distP < 145 ? 0.48 : 0.82;
         this.audio.playHeartbeat();
       }
     }
 
-    // Detection logic (disabled while player is safely hidden unless seen entering)
+    // 1. Direct visual detection & flashlight beam strike detection
+    const beamHitOnMonster = !this.player.isHiding
+      ? this.isPointInFlashlightBeam(m.x, m.y, 40)
+      : 0;
     const hasLOS =
       !this.player.isHiding &&
       this.hasLineOfSight(m.x, m.y, this.player.x, this.player.y);
 
     if (hasLOS) {
-      const detectDist = this.player.flashlightOn
+      const baseDetect = this.player.flashlightOn
         ? this.getFlashlightProfile().detectRange
         : 145;
-      if (distP <= detectDist) {
+      const detectDist = baseDetect * diff.senseMult;
+
+      if (distP <= detectDist || beamHitOnMonster > 0.14) {
         if (m.state !== 'CHASE') {
           m.state = 'CHASE';
+          m.patrolPauseTimer = 0;
+          m.searchTargets = [];
           this.audio.playMonsterAlert(true);
-          this.statusBanner = 'The Hospital Stalker spotted you! Run or hide!';
+          this.statusBanner =
+            beamHitOnMonster > 0.14
+              ? 'Your flashlight beam exposed you to the Stalker!'
+              : 'The Hospital Stalker spotted you! Run or hide!';
           this.statusBannerTimer = 2.6;
+          m.spotAlertCooldown = 3.0;
         }
         m.targetPos = { x: this.player.x, y: this.player.y };
       }
+    } else if (!this.player.isHiding && m.state !== 'CHASE') {
+      // 2. Indirect flashlight beam detection (light cone sweeping corridor floor/walls)
+      const beamSpot = this.getFlashlightBeamSpot();
+      if (beamSpot) {
+        const beamProfile = this.getFlashlightProfile();
+        const beamSpotSense =
+          (beamProfile.range * 0.78 + 75) * diff.senseMult;
+        const distBeamToMonster = Math.hypot(beamSpot.x - m.x, beamSpot.y - m.y);
+        if (
+          distBeamToMonster <= beamSpotSense &&
+          this.hasLineOfSight(m.x, m.y, beamSpot.x, beamSpot.y) &&
+          this.elapsedTime - m.lastSoundTime > 0.45
+        ) {
+          this.notifyMonsterNoise(
+            beamSpot.x,
+            beamSpot.y,
+            beamSpotSense + 30,
+            'flashlight',
+            'The shadow creature spotted your flashlight beam!'
+          );
+        }
+      }
     }
 
-    // State movement
-    let speed = cfg.baseSpeed;
+    // 3. State machine movement & target resolution
+    let speed = cfg.baseSpeed * diff.speedMult;
+    let shouldMove = true;
+    let targetHeadOffset = 0;
+
     if (m.state === 'CHASE') {
-      speed = cfg.chaseSpeed;
+      speed = cfg.chaseSpeed * diff.chaseMult;
       if (!hasLOS) {
         const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
-        if (distToTarget < 26) {
-          m.state = 'SEARCH_HIDING';
-          m.searchTimer = 2.6;
+        if (distToTarget < 28) {
+          this.beginSearchingNearbyHidingSpots(m.targetPos.x, m.targetPos.y);
           if (m.growlCooldown <= 0) {
             this.audio.playMonsterAlert(false);
-            m.growlCooldown = 3.5;
+            m.growlCooldown = 3.2;
           }
         }
       }
     } else if (m.state === 'INVESTIGATE') {
-      speed = cfg.baseSpeed * 1.18;
+      speed = cfg.baseSpeed * 1.22 * diff.speedMult;
+      targetHeadOffset = Math.sin(this.elapsedTime * 3.4) * 0.18;
       const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
-      if (distToTarget < 28) {
-        m.state = 'SEARCH_HIDING';
-        m.searchTimer = 2.0;
+      if (distToTarget < 30) {
+        this.beginSearchingNearbyHidingSpots(m.targetPos.x, m.targetPos.y);
       }
     } else if (m.state === 'SEARCH_HIDING') {
-      speed = 35;
       m.searchTimer -= dt;
-      // Check if monster watched player enter hiding nearby
-      if (
-        this.player.isHiding &&
-        m.sawPlayerHide &&
-        distP < 110
-      ) {
+
+      // Immediate capture if creature watched player enter this hiding spot
+      if (this.player.isHiding && m.sawPlayerHide && distP < 110) {
         this.player.isHiding = false;
         this.player.x = this.player.preHidePos.x;
         this.player.y = this.player.preHidePos.y;
         this.player.hidingSpot = null;
-        this.player.flashlightOn = true;
+        this.player.flashlightOn = this.player.flashlightBattery > 0.2;
         m.sawPlayerHide = false;
+        m.searchTargets = [];
         m.state = 'CHASE';
-        this.applyDamage(35, 'The Stalker tore open your hiding spot!');
-      } else if (m.searchTimer <= 0) {
+        this.applyDamage(
+          Math.round(diff.damage * 1.15),
+          'The Stalker tore open your hiding spot!'
+        );
+      } else if (m.searchTargets.length > 0) {
+        const activeSpot = m.searchTargets[0];
+        m.targetPos = activeSpot;
+        const distSpot = Math.hypot(activeSpot.x - m.x, activeSpot.y - m.y);
+
+        if (distSpot > 46) {
+          speed = cfg.baseSpeed * 0.92 * diff.speedMult;
+          targetHeadOffset = Math.sin(this.elapsedTime * 4.5) * 0.25;
+        } else {
+          // Pause in front of cabinet / ward bed and peer inside
+          shouldMove = false;
+          speed = 0;
+          targetHeadOffset = Math.sin(this.elapsedTime * 5.2) * 0.68;
+          m.searchSpotWait -= dt;
+
+          if (this.player.isHiding && distP < 92 && m.spotAlertCooldown <= 0) {
+            this.statusBanner =
+              'Hold your breath — something is searching right outside!';
+            this.statusBannerTimer = 2.2;
+            m.spotAlertCooldown = 3.5;
+            if (m.growlCooldown <= 0) {
+              this.audio.playMonsterAlert(false);
+              m.growlCooldown = 2.8;
+            }
+          }
+
+          if (m.searchSpotWait <= 0) {
+            m.searchTargets.shift();
+            if (m.searchTargets.length > 0) {
+              m.targetPos = { ...m.searchTargets[0] };
+              m.searchSpotWait = diff.searchPause;
+            }
+          }
+        }
+      } else {
+        shouldMove = false;
+        speed = 0;
+        targetHeadOffset = Math.sin(this.elapsedTime * 4.8) * 0.65;
+      }
+
+      if (m.state === 'SEARCH_HIDING' && m.searchTargets.length === 0 && m.searchTimer <= 0) {
         m.state = 'PATROL';
         m.sawPlayerHide = false;
+        m.patrolPauseTimer = 0;
         m.targetPos = { ...cfg.patrolWaypoints[m.patrolIndex] };
       }
     } else {
       // PATROL
       const wp = cfg.patrolWaypoints[m.patrolIndex];
       m.targetPos = wp;
-      if (Math.hypot(wp.x - m.x, wp.y - m.y) < 26) {
-        m.patrolIndex = (m.patrolIndex + 1) % cfg.patrolWaypoints.length;
-        m.targetPos = { ...cfg.patrolWaypoints[m.patrolIndex] };
+      if (m.patrolPauseTimer > 0) {
+        shouldMove = false;
+        speed = 0;
+        m.patrolPauseTimer -= dt;
+        targetHeadOffset = Math.sin(this.elapsedTime * 3.2) * 0.55;
+        if (m.patrolPauseTimer <= 0) {
+          m.patrolIndex = (m.patrolIndex + 1) % cfg.patrolWaypoints.length;
+          m.targetPos = { ...cfg.patrolWaypoints[m.patrolIndex] };
+        }
+      } else if (Math.hypot(wp.x - m.x, wp.y - m.y) < 26) {
+        m.patrolPauseTimer = diff.patrolPause;
+      } else {
+        targetHeadOffset = Math.sin(this.elapsedTime * 2.0) * 0.14;
       }
     }
+
+    m.headOffset += (targetHeadOffset - m.headOffset) * Math.min(1, dt * 8);
 
     const tx = m.targetPos.x - m.x;
     const ty = m.targetPos.y - m.y;
     const tDist = Math.hypot(tx, ty);
-    if (tDist > 2) {
+    if (shouldMove && tDist > 2 && speed > 0) {
+      const desiredAngle = Math.atan2(ty, tx);
+      const turnRate = m.state === 'CHASE' ? 11.0 : m.state === 'INVESTIGATE' ? 7.2 : 5.4;
+      m.angle = this.lerpAngle(m.angle, desiredAngle, dt * turnRate);
+
       const vx = (tx / tDist) * speed;
       const vy = (ty / tDist) * speed;
       m.x += vx * dt;
@@ -1337,14 +1682,13 @@ export class WhisperHallEngine {
       m.y += vy * dt;
       this.resolveCircleObstacles(m, m.radius, 'y');
 
-      m.stridePhase += speed * dt * 0.08;
-      m.angle = Math.atan2(ty, tx);
+      m.stridePhase += speed * dt * 0.085;
     }
 
     // Contact attack when player is not hidden
     if (!this.player.isHiding && distP < this.player.radius + m.radius - 2) {
       if (this.player.invulnTimer <= 0) {
-        this.applyDamage(30, 'Slashed by the Hospital Shadow Creature!');
+        this.applyDamage(diff.damage, 'Slashed by the Hospital Shadow Creature!');
         if (distP > 0.01) {
           this.player.x += ((this.player.x - m.x) / distP) * 32;
           this.resolveObstacleCollisions('x');
@@ -1378,6 +1722,7 @@ export class WhisperHallEngine {
   }
 
   private updateMovingBlockers(dt: number): void {
+    const diff = this.getDifficultyProfile();
     for (const mb of this.level.movingBlockers) {
       if (mb.waypoints.length < 2) continue;
 
@@ -1388,8 +1733,9 @@ export class WhisperHallEngine {
         const dx = target.x - mb.x;
         const dy = target.y - mb.y;
         const dist = Math.hypot(dx, dy);
+        const effSpeed = mb.speed * diff.blockerMult;
 
-        if (dist <= mb.speed * dt + 2) {
+        if (dist <= effSpeed * dt + 2) {
           mb.x = target.x;
           mb.y = target.y;
           mb.pauseTimer = 0.22;
@@ -1399,15 +1745,16 @@ export class WhisperHallEngine {
             mb.currentWaypoint = (mb.currentWaypoint + 1) % mb.waypoints.length;
           }
         } else {
-          mb.x += (dx / dist) * mb.speed * dt;
-          mb.y += (dy / dist) * mb.speed * dt;
+          mb.x += (dx / dist) * effSpeed * dt;
+          mb.y += (dy / dist) * effSpeed * dt;
         }
       }
 
       const distToPlayer = Math.hypot(this.player.x - mb.x, this.player.y - mb.y);
       if (distToPlayer < this.player.radius + mb.radius - 3) {
         if (this.player.invulnTimer <= 0) {
-          this.applyDamage(mb.damage, 'Struck by a corridor shadow blocker!');
+          const scaledDamage = Math.round(mb.damage * (diff.damage / 30));
+          this.applyDamage(scaledDamage, 'Struck by a corridor shadow blocker!');
           if (distToPlayer > 0.01) {
             const pushX = ((this.player.x - mb.x) / distToPlayer) * 28;
             const pushY = ((this.player.y - mb.y) / distToPlayer) * 28;
@@ -1439,6 +1786,7 @@ export class WhisperHallEngine {
         levelName: this.level.name,
         elapsedTime: this.elapsedTime,
         healthRemaining: 0,
+        difficulty: this.difficulty,
         reason:
           this.level.id === 3
             ? 'The Hospital Shadow Creature caught you in the dark.'
@@ -1848,6 +2196,7 @@ export class WhisperHallEngine {
         this.player.flashlightBattery > 0 && this.player.flashlightBattery <= 25,
       flashlightBrightness: this.player.flashlightBrightness,
       monsterState: this.monster.active ? this.monster.state : null,
+      difficulty: this.difficulty,
       jumpScareAlpha: this.jumpScareAlpha,
     });
   }
@@ -2596,45 +2945,107 @@ export class WhisperHallEngine {
     ctx.translate(m.x, m.y);
     ctx.rotate(m.angle);
 
-    const sway = Math.sin(m.stridePhase) * 5;
     const isChasing = m.state === 'CHASE';
+    const isInvestigating = m.state === 'INVESTIGATE';
+    const isSearching = m.state === 'SEARCH_HIDING';
 
-    const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, 48);
+    const sway = Math.sin(m.stridePhase) * 6;
+    const reach = isChasing ? 9 : isSearching ? 7 : 3;
+    const breathe = 1 + Math.sin(this.elapsedTime * (isChasing ? 7.5 : 3.2)) * 0.06;
+
+    // Alert-reactive dark shadow aura
+    const aura = ctx.createRadialGradient(0, 0, 5, 0, 0, 54);
     aura.addColorStop(
       0,
-      isChasing ? 'rgba(220, 38, 38, 0.55)' : 'rgba(153, 27, 27, 0.32)'
+      isChasing
+        ? 'rgba(220, 38, 38, 0.58)'
+        : isInvestigating || isSearching
+          ? 'rgba(217, 119, 6, 0.42)'
+          : 'rgba(127, 29, 29, 0.30)'
     );
     aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(0, 0, 48, 0, Math.PI * 2);
+    ctx.arc(0, 0, 54, 0, Math.PI * 2);
     ctx.fill();
 
-    // Long clawed shadow limbs
-    ctx.strokeStyle = '#07090f';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(4, -12);
-    ctx.lineTo(22 + sway * 0.4, -18);
-    ctx.moveTo(4, 12);
-    ctx.lineTo(22 - sway * 0.4, 18);
-    ctx.stroke();
+    // Trailing shadow smoke tendrils
+    ctx.strokeStyle = 'rgba(4, 6, 12, 0.85)';
+    ctx.lineCap = 'round';
+    for (let t = -1; t <= 1; t++) {
+      const wave = Math.sin(this.elapsedTime * 5 + t * 1.7 + m.stridePhase * 0.5) * 6;
+      ctx.lineWidth = 4 - Math.abs(t);
+      ctx.beginPath();
+      ctx.moveTo(-12, t * 7);
+      ctx.quadraticCurveTo(-24, t * 9 + wave, -36 - (isChasing ? 8 : 0), t * 5 - wave * 0.6);
+      ctx.stroke();
+    }
+
+    // Articulated upper + forearm + clawed fingers (left & right out of phase)
+    const drawClawedArm = (side: -1 | 1, phaseOffset: number) => {
+      const elbowX = 11 + phaseOffset * 0.45 + reach * 0.4;
+      const elbowY = side * (16 + Math.abs(phaseOffset) * 0.25);
+      const handX = 24 + phaseOffset * 0.75 + reach;
+      const handY = side * (13 - phaseOffset * 0.2);
+
+      ctx.strokeStyle = '#06080f';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(2, side * 11);
+      ctx.lineTo(elbowX, elbowY);
+      ctx.lineTo(handX, handY);
+      ctx.stroke();
+
+      // Long shadow claws
+      ctx.strokeStyle = isChasing ? '#991b1b' : '#334155';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(handX, handY);
+      ctx.lineTo(handX + 8, handY - side * 2);
+      ctx.moveTo(handX, handY);
+      ctx.lineTo(handX + 9, handY + side * 2);
+      ctx.moveTo(handX, handY);
+      ctx.lineTo(handX + 7, handY + side * 5);
+      ctx.stroke();
+    };
+    drawClawedArm(-1, sway);
+    drawClawedArm(1, -sway);
 
     // Hunched shadow torso
+    ctx.save();
+    ctx.scale(breathe, 1 / breathe);
     ctx.fillStyle = '#05070c';
     ctx.beginPath();
-    ctx.ellipse(0, 0, 20, 16, 0, 0, Math.PI * 2);
+    ctx.ellipse(-2, 0, 19, 15, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = isChasing ? '#ef4444' : '#7f1d1d';
+    ctx.strokeStyle = isChasing
+      ? '#ef4444'
+      : isSearching || isInvestigating
+        ? '#f59e0b'
+        : '#7f1d1d';
     ctx.lineWidth = 1.8;
     ctx.stroke();
+    ctx.restore();
 
-    // Glowing monster eyes
-    ctx.fillStyle = isChasing ? '#fecaca' : '#ef4444';
+    // Articulated scanning head & glowing eyes
+    ctx.save();
+    ctx.translate(6, 0);
+    ctx.rotate(m.headOffset);
+    ctx.fillStyle = '#070a12';
     ctx.beginPath();
-    ctx.arc(10, -5, 2.8, 0, Math.PI * 2);
-    ctx.arc(10, 5, 2.8, 0, Math.PI * 2);
+    ctx.ellipse(4, 0, 10, 8.5, 0, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = isChasing
+      ? '#fecaca'
+      : isSearching || isInvestigating
+        ? '#fde68a'
+        : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(8, -4.2, 2.7, 0, Math.PI * 2);
+    ctx.arc(8, 4.2, 2.7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
 
     ctx.restore();
   }

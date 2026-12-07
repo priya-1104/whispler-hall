@@ -155,18 +155,45 @@ export function GameHUD({
                     <span className={hud.powerRestored ? 'text-emerald-400' : 'text-amber-300'}>
                       {hud.powerRestored ? 'Power On' : 'Power Off'}
                     </span>
-                    {hud.isHiding && (
+                    {hud.isHiding ? (
                       <>
                         <span className="mx-1.5 text-slate-600">·</span>
                         <span className="text-sky-300">Hiding</span>
                       </>
+                    ) : (
+                      hud.monsterState && (
+                        <>
+                          <span className="mx-1.5 text-slate-600">·</span>
+                          <span
+                            className={
+                              hud.monsterState === 'CHASE'
+                                ? 'text-red-400 font-semibold'
+                                : hud.monsterState === 'SEARCH_HIDING'
+                                  ? 'text-orange-300 font-semibold'
+                                  : hud.monsterState === 'INVESTIGATE'
+                                    ? 'text-amber-300'
+                                    : 'text-slate-400'
+                            }
+                          >
+                            {hud.monsterState === 'CHASE'
+                              ? 'Hunted'
+                              : hud.monsterState === 'SEARCH_HIDING'
+                                ? 'Searching'
+                                : hud.monsterState === 'INVESTIGATE'
+                                  ? 'Alerted'
+                                  : 'Patrol'}
+                          </span>
+                        </>
+                      )
                     )}
-                    {!hud.isHiding && hud.monsterState === 'CHASE' && (
-                      <>
-                        <span className="mx-1.5 text-slate-600">·</span>
-                        <span className="text-red-400 font-semibold">Hunted</span>
-                      </>
-                    )}
+                    <span className="mx-1.5 text-slate-600">·</span>
+                    <span className="text-slate-400">
+                      {hud.difficulty === 'STORY'
+                        ? 'Cautious'
+                        : hud.difficulty === 'NIGHTMARE'
+                          ? 'Nightmare'
+                          : 'Standard'}
+                    </span>
                   </span>
                 ) : hud.timeRemaining !== null ? (
                   <span className={lowTime ? 'text-red-400 font-semibold' : 'text-slate-200'}>

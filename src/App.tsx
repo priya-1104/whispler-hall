@@ -5,7 +5,13 @@ import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
 import { HorrorAudioEngine } from './game/audio';
 import { WhisperHallEngine } from './game/engine';
-import type { GameScreenState, HudSnapshot, LevelResult, Vec2 } from './game/types';
+import type {
+  DifficultyMode,
+  GameScreenState,
+  HudSnapshot,
+  LevelResult,
+  Vec2,
+} from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
   levelId: 1,
@@ -34,6 +40,7 @@ const INITIAL_HUD: HudSnapshot = {
   flashlightLowBattery: false,
   flashlightBrightness: 'MEDIUM',
   monsterState: null,
+  difficulty: 'SURVIVAL',
   jumpScareAlpha: 0,
 };
 
@@ -44,6 +51,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
   const [selectedLevel, setSelectedLevel] = useState<number>(1);
+  const [difficulty, setDifficulty] = useState<DifficultyMode>('SURVIVAL');
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [lastResult, setLastResult] = useState<LevelResult | null>(null);
@@ -85,18 +93,21 @@ export default function App() {
     };
   }, []);
 
-  const handleStartGame = useCallback((levelId: number) => {
-    const engine = engineRef.current;
-    const audio = audioRef.current;
-    if (!engine || !audio) return;
+  const handleStartGame = useCallback(
+    (levelId: number) => {
+      const engine = engineRef.current;
+      const audio = audioRef.current;
+      if (!engine || !audio) return;
 
-    audio.init();
-    setSelectedLevel(levelId);
-    setLastResult(null);
-    setScreen('PLAYING');
-    engine.resizeViewport(window.innerWidth, window.innerHeight);
-    engine.start(levelId);
-  }, []);
+      audio.init();
+      setSelectedLevel(levelId);
+      setLastResult(null);
+      setScreen('PLAYING');
+      engine.resizeViewport(window.innerWidth, window.innerHeight);
+      engine.start(levelId, difficulty);
+    },
+    [difficulty]
+  );
 
   const handleRestart = useCallback(() => {
     const engine = engineRef.current;
@@ -106,8 +117,8 @@ export default function App() {
     audio.init();
     setLastResult(null);
     setScreen('PLAYING');
-    engine.start(selectedLevel);
-  }, [selectedLevel]);
+    engine.start(selectedLevel, difficulty);
+  }, [selectedLevel, difficulty]);
 
   const handlePause = useCallback(() => {
     const engine = engineRef.current;
@@ -324,9 +335,14 @@ export default function App() {
         <MenuOverlays
           screen={screen}
           selectedLevel={selectedLevel}
+          difficulty={difficulty}
           isMuted={isMuted}
           lastResult={lastResult}
           onSelectLevel={(lvl) => setSelectedLevel(lvl)}
+          onSelectDifficulty={(d) => {
+            setDifficulty(d);
+            engineRef.current?.setDifficulty(d);
+          }}
           onStartGame={handleStartGame}
           onResume={handleResume}
           onRestart={handleRestart}

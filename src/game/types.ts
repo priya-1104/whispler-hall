@@ -141,6 +141,8 @@ export interface RoomLabel {
 
 export type MonsterAlertState = 'PATROL' | 'INVESTIGATE' | 'CHASE' | 'SEARCH_HIDING';
 
+export type DifficultyMode = 'STORY' | 'SURVIVAL' | 'NIGHTMARE';
+
 export interface HospitalMonsterConfig {
   start: Vec2;
   patrolWaypoints: Vec2[];
@@ -214,6 +216,7 @@ export interface HudSnapshot {
   flashlightLowBattery: boolean;
   flashlightBrightness: FlashlightBrightness;
   monsterState: MonsterAlertState | null;
+  difficulty: DifficultyMode;
   jumpScareAlpha: number;
 }
 
@@ -222,6 +225,7 @@ export interface LevelResult {
   levelName: string;
   elapsedTime: number;
   healthRemaining: number;
+  difficulty?: DifficultyMode;
   reason?: string;
   cardsCollected?: number;
   totalCards?: number;
