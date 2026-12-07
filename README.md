@@ -26,6 +26,8 @@ An atmospheric 2D psychological horror survival game built with HTML5 Canvas, Ty
    - Teaches player movement, flashlight aiming, directional whisper tracking, and door interaction (`E`) around simple obstacles.
 2. **Level 2 — The Haunted Corridor**
    - Multi-wing scrolling corridor with a **95-second survival timer**, power-outage surges, patrolling moving blockers, background shadow apparitions, and dynamically assigned exit wings guarded by misleading crimson mimic whispers.
+3. **Level 3 — The Abandoned Hospital**
+   - Full hospital wing featuring broken elevators, patient rooms, an emergency operation theatre, blood-stained clues, automatic swinging doors, 3 hidden access cards, an interactive 220V breaker puzzle, hiding cabinets/ward beds (`E`), and the stalking Hospital Shadow Creature that reacts to footsteps and flashlight use (`F`).
 
 ---
 
@@ -35,7 +37,8 @@ An atmospheric 2D psychological horror survival game built with HTML5 Canvas, Ty
 | :--- | :--- |
 | `W A S D` or `Arrow Keys` | Move survivor |
 | `Mouse Pointer` | Aim flashlight beam |
-| `E` or `Space` | Inspect / open nearby door |
+| `F` | Toggle flashlight on/off (stealth in Level 3) |
+| `E` or `Space` | Inspect / open door, hide in cabinet/bed, or solve breaker |
 | `M` | Toggle sound mute / unmute |
 | `R` | Restart current level |
 | `ESC` | Pause / Resume game |

@@ -143,7 +143,7 @@ export function MenuOverlays({
             <h2 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
               Select Corridor Sector
             </h2>
-            <div className="mt-3 grid gap-4 sm:grid-cols-2">
+            <div className="mt-3 grid gap-4 md:grid-cols-3">
               {LEVEL_METADATA.map((lvl) => {
                 const isSelected = selectedLevel === lvl.id;
                 return (
@@ -163,7 +163,7 @@ export function MenuOverlays({
                     <div>
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                         <span>{lvl.difficulty}</span>
-                        <span>{lvl.timed ? '95s Survival Timer' : 'No Time Limit'}</span>
+                        <span>{lvl.timeLabel}</span>
                       </div>
                       <h3 className="font-display mt-2 text-lg font-semibold uppercase text-white">
                         {lvl.name}
@@ -191,7 +191,7 @@ export function MenuOverlays({
 
         {/* Quiet Footer */}
         <footer className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/60 px-6 py-3 text-xs text-slate-500 sm:px-10">
-          <span>Controls: WASD / Arrows · E Interact · M Mute · R Restart · ESC Pause</span>
+          <span>Controls: WASD / Arrows · E Interact/Hide · F Flashlight · M Mute · R Restart · ESC Pause</span>
           <span>Best experienced with stereo headphones</span>
         </footer>
 
@@ -234,12 +234,14 @@ export function MenuOverlays({
 
                 <div>
                   <h3 className="font-semibold text-red-400">
-                    2. Beware Crimson Mimics & Moving Blockers
+                    2. Beware Mimics, Stalkers & Shadow Creatures
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                    In Level 2, cursed decoy doors emit raspy crimson mimic
-                    whispers. Opening a decoy or colliding with patrolling shadow
-                    blockers drains your health.
+                    In Level 2, avoid crimson mimic whispers and patrolling
+                    blockers. In Level 3 (The Abandoned Hospital), the Hospital
+                    Shadow Creature reacts to footsteps and your flashlight—hide
+                    inside cabinets or ward beds (E) and toggle your light (F) to
+                    survive while collecting 3 cards and restoring breaker power.
                   </p>
                 </div>
 
@@ -253,12 +255,12 @@ export function MenuOverlays({
                       <span className="ml-2">Move</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
-                      <span className="font-mono-tabular text-sky-300">Mouse / Aim</span>
+                      <span className="font-mono-tabular text-sky-300">F / Mouse</span>
                       <span className="ml-2">Flashlight</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">E</span>
-                      <span className="ml-2">Inspect / Open Door</span>
+                      <span className="ml-2">Open / Hide / Take</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">M / R / ESC</span>
@@ -338,7 +340,14 @@ export function MenuOverlays({
 
   // VICTORY OVERLAY
   if (screen === 'VICTORY') {
-    const hasNextLevel = (lastResult?.levelId ?? 1) < 2;
+    const currentId = lastResult?.levelId ?? 1;
+    const hasNextLevel = currentId < 3;
+    const nextLevelId = currentId + 1;
+    const nextLevelLabel =
+      nextLevelId === 2
+        ? 'Next Level · The Haunted Corridor'
+        : 'Next Level · The Abandoned Hospital';
+
     return (
       <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm">
         <div className="w-full max-w-md border border-sky-800/70 bg-[#090E16] p-7 text-center">
@@ -346,7 +355,7 @@ export function MenuOverlays({
             <Trophy className="h-6 w-6" />
           </div>
           <h2 className="font-display mt-4 text-2xl font-bold text-white">
-            Escaped the Corridor
+            {currentId === 3 ? 'Escaped St. Jude Hospital' : 'Escaped the Corridor'}
           </h2>
           <p className="mt-2 text-xs text-slate-300">
             {lastResult?.levelName} cleared. You followed the true whispers to
@@ -374,10 +383,10 @@ export function MenuOverlays({
             {hasNextLevel && (
               <button
                 type="button"
-                onClick={() => onStartGame(2)}
+                onClick={() => onStartGame(nextLevelId)}
                 className="flex h-11 items-center justify-center gap-2 bg-sky-500 px-5 text-sm font-semibold text-slate-950 hover:bg-sky-400"
               >
-                <span>Next Level · The Haunted Corridor</span>
+                <span>{nextLevelLabel}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
             )}

@@ -4,6 +4,9 @@ export function createLevel(levelId: number): LevelConfig {
   if (levelId === 1) {
     return createLevel1Training();
   }
+  if (levelId === 3) {
+    return createLevel3Hospital();
+  }
   return createLevel2Haunted();
 }
 
@@ -14,6 +17,7 @@ export const LEVEL_METADATA = [
     shortName: 'Whisper Training',
     difficulty: 'Introductory',
     timed: false,
+    timeLabel: 'No Time Limit',
     description:
       'Enter the darkened west corridor with no time pressure. Learn to read faint blue whisper echoes, orient your flashlight, and locate the true exit door.',
   },
@@ -23,8 +27,19 @@ export const LEVEL_METADATA = [
     shortName: 'The Haunted Corridor',
     difficulty: 'Medium · Timed',
     timed: true,
+    timeLabel: '95s Survival Timer',
     description:
       'Navigate a collapsing east wing before the timer expires. Distinguish true blue whispers from crimson mimic traps while evading patrolling shadow blockers.',
+  },
+  {
+    id: 3,
+    name: 'Level 3 · The Abandoned Hospital',
+    shortName: 'The Abandoned Hospital',
+    difficulty: 'Hard · Survival',
+    timed: false,
+    timeLabel: '3 Cards + Power Escape',
+    description:
+      'Search patient rooms, broken elevators, and the operation theatre for 3 access cards. Hide from the stalking hospital monster, restore emergency power, and escape.',
   },
 ] as const;
 
@@ -557,3 +572,258 @@ function createLevel2Haunted(): LevelConfig {
     ],
   };
 }
+
+function createLevel3Hospital(): LevelConfig {
+  const W = 2240;
+  const H = 1080;
+  const T = 28;
+
+  return {
+    id: 3,
+    name: 'Level 3 · The Abandoned Hospital',
+    subtitle: 'St. Jude Quarantine Wing',
+    description:
+      'Find 3 hidden access cards, hide from the hospital shadow creature, restore emergency breaker power, and escape through the emergency exit.',
+    worldWidth: W,
+    worldHeight: H,
+    singleScreen: false,
+    timeLimitSeconds: null,
+    playerStart: { x: 105, y: 540 },
+    playerStartAngle: 0,
+    obstacles: [
+      // Outer hospital perimeter
+      { x: 0, y: 0, w: W, h: T, kind: 'wall' },
+      { x: 0, y: H - T, w: W, h: T, kind: 'wall' },
+      { x: 0, y: 0, w: T, h: H, kind: 'wall' },
+      { x: W - T, y: 0, w: T, h: H, kind: 'wall' },
+
+      // NORTH WING CORRIDOR WALL (y = 400..424) with doorways into 4 rooms
+      // Lobby doorway: 210..315 | Rm101 doorway: 660..765 | Rm102 doorway: 1140..1245 | Theatre doorway: 1690..1810
+      { x: T, y: 400, w: 182, h: 24, kind: 'wall' },
+      { x: 315, y: 400, w: 345, h: 24, kind: 'wall' },
+      { x: 765, y: 400, w: 375, h: 24, kind: 'wall' },
+      { x: 1245, y: 400, w: 445, h: 24, kind: 'wall' },
+      { x: 1810, y: 400, w: W - T - 1810, h: 24, kind: 'wall' },
+
+      // North Wing internal room walls
+      { x: 480, y: T, w: 24, h: 400 - T, kind: 'wall' },
+      { x: 940, y: T, w: 24, h: 400 - T, kind: 'wall' },
+      { x: 1440, y: T, w: 24, h: 400 - T, kind: 'wall' },
+
+      // SOUTH WING CORRIDOR WALL (y = 656..680) with doorways into 3 rooms
+      // Reception doorway: 300..405 | ICU doorway: 1000..1110 | Generator doorway: 1620..1735
+      { x: T, y: 656, w: 272, h: 24, kind: 'wall' },
+      { x: 405, y: 656, w: 595, h: 24, kind: 'wall' },
+      { x: 1110, y: 656, w: 510, h: 24, kind: 'wall' },
+      { x: 1735, y: 656, w: W - T - 1735, h: 24, kind: 'wall' },
+
+      // South Wing internal room walls
+      { x: 680, y: 680, w: 24, h: H - T - 680, kind: 'wall' },
+      { x: 1440, y: 680, w: 24, h: H - T - 680, kind: 'wall' },
+
+      // Broken Elevators (North-West Elevator Lobby)
+      { x: 140, y: T + 6, w: 120, h: 46, kind: 'elevator', label: 'Elevator A · Jammed' },
+      { x: 280, y: T + 6, w: 120, h: 46, kind: 'elevator', label: 'Elevator B · Offline' },
+
+      // Patient Room 101 props
+      { x: 760, y: 86, w: 96, h: 48, kind: 'bed' },
+      { x: 560, y: 245, w: 92, h: 44, kind: 'gurney' },
+
+      // Patient Room 102 props
+      { x: 1020, y: 240, w: 96, h: 48, kind: 'bed' },
+      { x: 1255, y: 110, w: 72, h: 44, kind: 'crate' },
+
+      // Emergency Operation Theatre props
+      { x: 1765, y: 165, w: 128, h: 58, kind: 'surgicalTable', label: 'Operating Table' },
+      { x: 2040, y: 235, w: 82, h: 46, kind: 'gurney' },
+      { x: 1580, y: 250, w: 52, h: 52, kind: 'pillar' },
+
+      // South-West Reception props
+      { x: 105, y: 740, w: 130, h: 46, kind: 'locker' },
+      { x: 475, y: 830, w: 96, h: 48, kind: 'crate' },
+
+      // ICU Ward 103 props
+      { x: 950, y: 895, w: 96, h: 48, kind: 'bed' },
+      { x: 1220, y: 775, w: 96, h: 48, kind: 'bed' },
+
+      // Generator & Power Room props
+      { x: 1810, y: 770, w: 94, h: 58, kind: 'pillar', label: 'Turbine' },
+      { x: 1810, y: 905, w: 94, h: 58, kind: 'pillar', label: 'Transformer' },
+
+      // Central Corridor subtle cover obstacles (leaves y=490..595 clear for stalker patrol)
+      { x: 580, y: 440, w: 84, h: 36, kind: 'gurney' },
+      { x: 1365, y: 604, w: 88, h: 36, kind: 'gurney' },
+    ],
+    doors: [
+      {
+        id: 'l3-emergency-exit',
+        x: W - T - 14,
+        y: 482,
+        w: 22,
+        h: 116,
+        label: 'Emergency Hospital Exit',
+        isTrueExit: true,
+        isLocked: true,
+        emitsFalseWhisper: false,
+        facing: 'left',
+      },
+      // Swinging / eerie hospital room doors (open automatically as player approaches!)
+      {
+        id: 'l3-autodoor-rm101',
+        x: 668,
+        y: 400,
+        w: 88,
+        h: 14,
+        label: 'Room 101 Door',
+        isTrueExit: false,
+        facing: 'down',
+        isSwinging: true,
+        swingOpen: false,
+        swingCooldown: 0,
+      },
+      {
+        id: 'l3-autodoor-icu',
+        x: 1010,
+        y: 666,
+        w: 92,
+        h: 14,
+        label: 'ICU 103 Door',
+        isTrueExit: false,
+        facing: 'up',
+        isSwinging: true,
+        swingOpen: false,
+        swingCooldown: 0,
+      },
+      {
+        id: 'l3-autodoor-theatre',
+        x: 1700,
+        y: 400,
+        w: 100,
+        h: 14,
+        label: 'Operation Theatre Door',
+        isTrueExit: false,
+        facing: 'down',
+        isSwinging: true,
+        swingOpen: false,
+        swingCooldown: 0,
+      },
+    ],
+    ceilingLights: [
+      { id: 'l3-c1', x: 180, y: 540, radius: 185, color: 'blue', flickerSpeed: 2.8, dutyCycle: 0.85, phase: 0.2 },
+      { id: 'l3-c2', x: 760, y: 540, radius: 185, color: 'blue', flickerSpeed: 4.5, dutyCycle: 0.65, phase: 1.1 },
+      { id: 'l3-c3', x: 1380, y: 540, radius: 185, color: 'red', flickerSpeed: 5.8, dutyCycle: 0.58, phase: 2.2 },
+      { id: 'l3-c4', x: 2040, y: 540, radius: 195, color: 'red', flickerSpeed: 3.4, dutyCycle: 0.72, phase: 0.7 },
+      { id: 'l3-elev', x: 260, y: 180, radius: 175, color: 'red', flickerSpeed: 7.4, dutyCycle: 0.48, phase: 1.5 },
+      { id: 'l3-rm101', x: 700, y: 200, radius: 165, color: 'blue', flickerSpeed: 3.9, dutyCycle: 0.7, phase: 2.9 },
+      { id: 'l3-rm102', x: 1180, y: 190, radius: 165, color: 'blue', flickerSpeed: 4.8, dutyCycle: 0.62, phase: 0.4 },
+      { id: 'l3-theatre', x: 1820, y: 190, radius: 220, color: 'amber', flickerSpeed: 6.2, dutyCycle: 0.75, phase: 1.9 },
+      { id: 'l3-rec', x: 320, y: 860, radius: 175, color: 'blue', flickerSpeed: 3.1, dutyCycle: 0.76, phase: 0.9 },
+      { id: 'l3-icu', x: 1060, y: 850, radius: 175, color: 'blue', flickerSpeed: 5.1, dutyCycle: 0.6, phase: 2.5 },
+      { id: 'l3-power', x: 1960, y: 860, radius: 190, color: 'amber', flickerSpeed: 4.2, dutyCycle: 0.78, phase: 1.3 },
+    ],
+    whisperWaypoints: [
+      {
+        id: 'l3-wp-exit',
+        x: W - 48,
+        y: 540,
+        order: 1,
+        hintText: 'Follow whispers to find 3 Access Cards, then restore Generator Power.',
+      },
+    ],
+    movingBlockers: [],
+    shadows: [
+      { id: 'l3-sh1', x: 640, y: 140, driftVx: 10, driftVy: 8, alpha: 0, active: false, cooldown: 4 },
+      { id: 'l3-sh2', x: 1120, y: 860, driftVx: -14, driftVy: -6, alpha: 0, active: false, cooldown: 6 },
+      { id: 'l3-sh3', x: 1880, y: 130, driftVx: -12, driftVy: 10, alpha: 0, active: false, cooldown: 5 },
+      { id: 'l3-sh4', x: 360, y: 920, driftVx: 14, driftVy: -6, alpha: 0, active: false, cooldown: 7 },
+    ],
+    puddles: [
+      { x: 460, y: 540, rx: 52, ry: 22 },
+      { x: 960, y: 530, rx: 58, ry: 24 },
+      { x: 1560, y: 540, rx: 56, ry: 26 },
+      { x: 1740, y: 310, rx: 48, ry: 22 },
+      { x: 1060, y: 760, rx: 46, ry: 20 },
+    ],
+    windows: [
+      { x: 540, y: 8, w: 80, h: 14 },
+      { x: 1080, y: 8, w: 80, h: 14 },
+      { x: 1620, y: 8, w: 80, h: 14 },
+      { x: 2020, y: 8, w: 80, h: 14 },
+      { x: 240, y: H - 22, w: 80, h: 14 },
+      { x: 860, y: H - 22, w: 80, h: 14 },
+      { x: 1600, y: H - 22, w: 80, h: 14 },
+    ],
+    accessCards: [
+      {
+        id: 'card-elevator',
+        label: 'Security Master Card',
+        x: 110,
+        y: 150,
+        color: 'cyan',
+        collected: false,
+      },
+      {
+        id: 'card-ward',
+        label: 'Ward Keycard 102',
+        x: 1120,
+        y: 120,
+        color: 'blue',
+        collected: false,
+      },
+      {
+        id: 'card-theatre',
+        label: 'Surgical Wing Card',
+        x: 2060,
+        y: 125,
+        color: 'amber',
+        collected: false,
+      },
+    ],
+    hidingSpots: [
+      { id: 'hide-elev', x: 388, y: 105, w: 54, h: 42, label: 'Supply Cabinet', kind: 'cabinet' },
+      { id: 'hide-rm101', x: 535, y: 86, w: 72, h: 46, label: 'Ward 101 Bed', kind: 'wardBed' },
+      { id: 'hide-rm102', x: 1345, y: 80, w: 54, h: 42, label: 'Storage Cabinet', kind: 'cabinet' },
+      { id: 'hide-theatre', x: 1495, y: 80, w: 54, h: 42, label: 'Theatre Locker', kind: 'cabinet' },
+      { id: 'hide-rec', x: 110, y: 945, w: 56, h: 42, label: 'Records Cabinet', kind: 'cabinet' },
+      { id: 'hide-icu', x: 740, y: 925, w: 72, h: 46, label: 'ICU Curtained Bed', kind: 'wardBed' },
+      { id: 'hide-power', x: 1505, y: 935, w: 56, h: 42, label: 'Utility Cabinet', kind: 'cabinet' },
+    ],
+    powerPanel: {
+      id: 'l3-breaker-panel',
+      x: 2040,
+      y: 945,
+      w: 58,
+      h: 36,
+      label: 'Emergency Breaker Box',
+      solved: false,
+    },
+    bloodStains: [
+      { x: 255, y: 540, rx: 32, ry: 18, angle: 0.3, clueText: 'CLUE: 3 ACCESS CARDS + POWER' },
+      { x: 695, y: 315, rx: 28, ry: 16, angle: -0.4, clueText: 'HIDE IN CABINETS (E)' },
+      { x: 1755, y: 295, rx: 38, ry: 22, angle: 0.2, clueText: 'TURN OFF LIGHT (F) NEAR IT' },
+      { x: 1675, y: 745, rx: 30, ry: 16, angle: -0.2, clueText: 'TARGET BUS: 220V' },
+      { x: 2110, y: 540, rx: 36, ry: 20, angle: 0.1 },
+    ],
+    roomLabels: [
+      { x: 255, y: 120, title: 'BROKEN ELEVATORS' },
+      { x: 710, y: 58, title: 'PATIENT ROOM 101' },
+      { x: 1185, y: 58, title: 'PATIENT ROOM 102' },
+      { x: 1825, y: 58, title: 'OPERATION THEATRE' },
+      { x: 350, y: 995, title: 'RECEPTION' },
+      { x: 1060, y: 995, title: 'ICU WARD 103' },
+      { x: 1840, y: 995, title: 'GENERATOR ROOM' },
+    ],
+    hospitalMonster: {
+      start: { x: 1680, y: 540 },
+      patrolWaypoints: [
+        { x: 360, y: 540 },
+        { x: 1190, y: 540 },
+        { x: 1920, y: 540 },
+        { x: 1190, y: 540 },
+      ],
+      baseSpeed: 108,
+      chaseSpeed: 182,
+    },
+  };
+}
+

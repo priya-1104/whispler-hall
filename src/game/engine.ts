@@ -2,12 +2,12 @@ import { HorrorAudioEngine } from './audio';
 import { createLevel } from './levels';
 import type {
   CorridorDoor,
+  HidingSpot,
   HudSnapshot,
   LevelConfig,
   LevelResult,
-  MovingBlocker,
+  MonsterAlertState,
   Obstacle,
-  Rect,
   Vec2,
   WhisperDirection,
 } from './types';
@@ -38,10 +38,28 @@ interface VisualRipple {
   isFalse: boolean;
 }
 
+interface MonsterRuntime {
+  active: boolean;
+  x: number;
+  y: number;
+  angle: number;
+  radius: number;
+  state: MonsterAlertState;
+  patrolIndex: number;
+  targetPos: Vec2;
+  searchTimer: number;
+  stepTimer: number;
+  heartbeatTimer: number;
+  growlCooldown: number;
+  sawPlayerHide: boolean;
+  stridePhase: number;
+}
+
 export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onVictory: (result: LevelResult) => void;
   onGameOver: (result: LevelResult) => void;
+  onOpenPuzzle?: () => void;
 }
 
 export class WhisperHallEngine {
@@ -73,6 +91,28 @@ export class WhisperHallEngine {
     maxHealth: 100,
     invulnTimer: 0,
     damageFlash: 0,
+    flashlightOn: true,
+    isHiding: false,
+    hidingSpot: null as HidingSpot | null,
+    preHidePos: { x: 100, y: 300 },
+  };
+
+  // Level 3 Hospital Monster
+  private monster: MonsterRuntime = {
+    active: false,
+    x: 0,
+    y: 0,
+    angle: Math.PI,
+    radius: 21,
+    state: 'PATROL',
+    patrolIndex: 0,
+    targetPos: { x: 0, y: 0 },
+    searchTimer: 0,
+    stepTimer: 0,
+    heartbeatTimer: 0,
+    growlCooldown: 0,
+    sawPlayerHide: false,
+    stridePhase: 0,
   };
 
   // Input state
@@ -103,10 +143,23 @@ export class WhisperHallEngine {
   private nextPowerOutageIn = 14;
   private hudSyncTimer = 0;
 
+  // Level 3 special events & state
+  private jumpScareAlpha = 0;
+  private nextRandomEventIn = 11;
+  private jumpScareTriggered = false;
+  private activeWhisperTarget: Vec2 = { x: 0, y: 0 };
+
   // Atmosphere particles
   private fogPuffs: FogPuff[] = [];
   private dustMotes: DustMote[] = [];
   private ripples: VisualRipple[] = [];
+
+  // Cached procedural surface textures & lighting state
+  private floorPattern: CanvasPattern | null = null;
+  private wallPattern: CanvasPattern | null = null;
+  private lastFlickerAudioAt = -10;
+  private cachedBeamPolygon: Vec2[] | null = null;
+  private cachedAimAngle = 0;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -147,6 +200,32 @@ export class WhisperHallEngine {
     this.player.maxHealth = 100;
     this.player.invulnTimer = 0;
     this.player.damageFlash = 0;
+    this.player.flashlightOn = true;
+    this.player.isHiding = false;
+    this.player.hidingSpot = null;
+    this.player.preHidePos = { ...this.level.playerStart };
+
+    if (this.level.hospitalMonster) {
+      const m = this.level.hospitalMonster;
+      this.monster = {
+        active: true,
+        x: m.start.x,
+        y: m.start.y,
+        angle: Math.PI,
+        radius: 21,
+        state: 'PATROL',
+        patrolIndex: 0,
+        targetPos: { ...m.patrolWaypoints[0] },
+        searchTimer: 0,
+        stepTimer: 0,
+        heartbeatTimer: 0,
+        growlCooldown: 0,
+        sawPlayerHide: false,
+        stridePhase: 0,
+      };
+    } else {
+      this.monster.active = false;
+    }
 
     this.elapsedTime = 0;
     this.timeRemaining = this.level.timeLimitSeconds;
@@ -157,15 +236,24 @@ export class WhisperHallEngine {
     this.activePulseAge = 0;
     this.shakeIntensity = 0;
     this.globalPowerOutageTimer = 0;
-    this.nextPowerOutageIn = 12 + Math.random() * 8;
+    this.nextPowerOutageIn = levelId === 3 ? 10 : 12 + Math.random() * 8;
+    this.jumpScareAlpha = 0;
+    this.nextRandomEventIn = 9 + Math.random() * 6;
+    this.jumpScareTriggered = false;
+
     this.statusBanner =
       levelId === 1
         ? 'Follow the pale-blue whispers to the Exit Door.'
-        : 'Follow true blue whispers. Avoid crimson mimics & stalkers.';
-    this.statusBannerTimer = 4.2;
+        : levelId === 3
+          ? 'Find 3 Access Cards, restore Generator Power, and escape. Press F to toggle light.'
+          : 'Follow true blue whispers. Avoid crimson mimics & stalkers.';
+    this.statusBannerTimer = 4.6;
     this.lastHintPrompt =
       this.level.whisperWaypoints[0]?.hintText ?? null;
 
+    this.buildEnvironmentTextures(levelId);
+    this.lastFlickerAudioAt = -10;
+    this.cachedBeamPolygon = null;
     this.initParticles();
     this.updateCamera(1);
     this.emitHudSnapshot();
@@ -201,6 +289,46 @@ export class WhisperHallEngine {
     }
   }
 
+  public toggleFlashlight(): void {
+    if (!this.running || this.paused || this.player.isHiding) return;
+    this.player.flashlightOn = !this.player.flashlightOn;
+    this.audio.playSwitchClick();
+    this.emitHudSnapshot();
+  }
+
+  public completePowerPuzzle(): void {
+    if (!this.level.powerPanel) return;
+    this.level.powerPanel.solved = true;
+    this.audio.playPowerRestore();
+    this.globalPowerOutageTimer = 0;
+
+    const cards = this.level.accessCards ?? [];
+    const collectedCount = cards.filter((c) => c.collected).length;
+    const exitDoor = this.level.doors.find((d) => d.isTrueExit);
+
+    if (collectedCount >= cards.length && exitDoor) {
+      exitDoor.isLocked = false;
+      this.statusBanner =
+        'Emergency Power Restored! The Hospital Exit is now UNLOCKED!';
+    } else {
+      this.statusBanner = `Emergency Power Restored! Collect ${
+        cards.length - collectedCount
+      } remaining access card(s).`;
+    }
+    this.statusBannerTimer = 4.5;
+
+    // Power surge attracts the Hospital Shadow Monster to investigate!
+    if (this.monster.active) {
+      this.monster.state = 'INVESTIGATE';
+      this.monster.targetPos = {
+        x: this.level.powerPanel.x,
+        y: this.level.powerPanel.y - 45,
+      };
+      this.audio.playMonsterAlert(false);
+    }
+    this.emitHudSnapshot();
+  }
+
   public setKeyState(code: string, isDown: boolean): void {
     if (isDown) {
       this.keys.add(code);
@@ -211,7 +339,6 @@ export class WhisperHallEngine {
         code === 'KeyS' ||
         code === 'KeyD'
       ) {
-        // Return flashlight control to movement direction if mouse has been idle
         if (performance.now() - this.lastMouseMoveAt > 1200) {
           this.useMouseAim = false;
         }
@@ -250,21 +377,119 @@ export class WhisperHallEngine {
 
   public triggerInteract(): void {
     if (!this.running || this.paused) return;
+    this.audio.init();
+
+    // 1. Exit hiding spot if currently hiding
+    if (this.player.isHiding) {
+      this.player.isHiding = false;
+      this.player.x = this.player.preHidePos.x;
+      this.player.y = this.player.preHidePos.y;
+      this.player.hidingSpot = null;
+      this.player.flashlightOn = true;
+      this.audio.playDoorCreak(false);
+      this.statusBanner = 'Stepped out of hiding.';
+      this.statusBannerTimer = 2.0;
+      this.emitHudSnapshot();
+      return;
+    }
+
+    // 2. Collect nearby access card (if pressed E)
+    const nearbyCard = this.getNearbyAccessCard();
+    if (nearbyCard) {
+      this.collectAccessCard(nearbyCard);
+      return;
+    }
+
+    // 3. Interact with Emergency Breaker Box
+    const panel = this.getNearbyPowerPanel();
+    if (panel && !panel.solved) {
+      this.audio.playSwitchClick();
+      this.clearInputs();
+      this.setPaused(true);
+      this.callbacks.onOpenPuzzle?.();
+      return;
+    }
+
+    // 4. Enter nearby hiding spot
+    const hidingSpot = this.getNearbyHidingSpot();
+    if (hidingSpot) {
+      this.player.preHidePos = { x: this.player.x, y: this.player.y };
+      this.player.x = hidingSpot.x + hidingSpot.w / 2;
+      this.player.y = hidingSpot.y + hidingSpot.h / 2;
+      this.player.vx = 0;
+      this.player.vy = 0;
+      this.player.isHiding = true;
+      this.player.hidingSpot = hidingSpot;
+      this.player.flashlightOn = false;
+      this.audio.playDoorCreak(false);
+
+      if (this.monster.active) {
+        const dist = Math.hypot(
+          this.monster.x - this.player.x,
+          this.monster.y - this.player.y
+        );
+        const saw =
+          this.monster.state === 'CHASE' &&
+          dist < 145 &&
+          this.hasLineOfSight(
+            this.monster.x,
+            this.monster.y,
+            this.player.preHidePos.x,
+            this.player.preHidePos.y
+          );
+        this.monster.sawPlayerHide = saw;
+        if (this.monster.state === 'CHASE' && !saw) {
+          this.monster.state = 'SEARCH_HIDING';
+          this.monster.searchTimer = 2.8;
+          this.monster.targetPos = { ...this.player.preHidePos };
+        }
+      }
+
+      this.statusBanner = `Hiding inside ${hidingSpot.label}. Press E to exit.`;
+      this.statusBannerTimer = 2.8;
+      this.emitHudSnapshot();
+      return;
+    }
+
+    // 5. Interact with doors
     const door = this.getNearbyDoor();
     if (!door) return;
 
-    this.audio.init();
-    this.audio.playDoorCreak(door.isTrueExit);
+    this.audio.playDoorCreak(door.isTrueExit && !door.isLocked);
 
     if (door.isTrueExit) {
+      // Check Level 3 requirements (3 Access Cards + Emergency Power)
+      if (this.level.id === 3) {
+        const cards = this.level.accessCards ?? [];
+        const collected = cards.filter((c) => c.collected).length;
+        const powerOk = Boolean(this.level.powerPanel?.solved);
+        if (collected < cards.length || !powerOk) {
+          this.audio.playSuspenseStinger(false);
+          const missing: string[] = [];
+          if (collected < cards.length) {
+            missing.push(`${cards.length - collected} access card(s)`);
+          }
+          if (!powerOk) {
+            missing.push('emergency breaker power');
+          }
+          this.statusBanner = `Emergency Exit Locked — Need ${missing.join(' & ')}.`;
+          this.statusBannerTimer = 3.4;
+          this.emitHudSnapshot();
+          return;
+        }
+      }
+
       this.running = false;
       this.audio.playVictoryChime();
       this.audio.stopAmbience();
+      const cards = this.level.accessCards ?? [];
       this.callbacks.onVictory({
         levelId: this.level.id,
         levelName: this.level.name,
         elapsedTime: this.elapsedTime,
         healthRemaining: Math.round(this.player.health),
+        cardsCollected: cards.filter((c) => c.collected).length,
+        totalCards: cards.length,
       });
       return;
     }
@@ -275,6 +500,10 @@ export class WhisperHallEngine {
       this.applyDamage(15, 'A mimic whisper lashed back from the cursed door!');
       this.statusBanner = `${door.label} is a cursed decoy! Trust steady blue whispers.`;
       this.statusBannerTimer = 3.5;
+    } else if (door.isSwinging) {
+      door.swingOpen = !door.swingOpen;
+      this.statusBanner = `${door.label} creaked ${door.swingOpen ? 'open' : 'shut'}.`;
+      this.statusBannerTimer = 2.0;
     } else {
       this.audio.playSuspenseStinger(false);
       this.statusBanner = `${door.label} is bolted shut. Follow the faint blue whispers.`;
@@ -294,32 +523,165 @@ export class WhisperHallEngine {
     }
   }
 
+  private buildEnvironmentTextures(levelId: number): void {
+    // 1. Pre-baked weathered floor tile/concrete pattern (5x5 tiles = 240x240)
+    const tile = 48;
+    const fSize = tile * 5;
+    const floorCanvas = document.createElement('canvas');
+    floorCanvas.width = fSize;
+    floorCanvas.height = fSize;
+    const fCtx = floorCanvas.getContext('2d');
+
+    if (fCtx) {
+      fCtx.fillStyle = levelId === 3 ? '#0c1218' : '#0e131b';
+      fCtx.fillRect(0, 0, fSize, fSize);
+
+      for (let gx = 0; gx < 5; gx++) {
+        for (let gy = 0; gy < 5; gy++) {
+          const tx = gx * tile;
+          const ty = gy * tile;
+          const seed = (gx * 73 + gy * 139 + levelId * 31) % 29;
+
+          // Subtle aged tile hue shifts (scuffed / stained linoleum)
+          if (seed < 8) {
+            fCtx.fillStyle =
+              levelId === 3
+                ? 'rgba(20, 32, 42, 0.42)'
+                : 'rgba(24, 31, 44, 0.36)';
+            fCtx.fillRect(tx + 1, ty + 1, tile - 2, tile - 2);
+          } else if (seed > 21) {
+            fCtx.fillStyle = 'rgba(4, 6, 10, 0.34)';
+            fCtx.fillRect(tx + 1, ty + 1, tile - 2, tile - 2);
+          }
+
+          // Top-left faint worn edge sheen
+          fCtx.strokeStyle = 'rgba(148, 163, 184, 0.032)';
+          fCtx.lineWidth = 1;
+          fCtx.beginPath();
+          fCtx.moveTo(tx + 1.5, ty + tile - 1.5);
+          fCtx.lineTo(tx + 1.5, ty + 1.5);
+          fCtx.lineTo(tx + tile - 1.5, ty + 1.5);
+          fCtx.stroke();
+
+          // Dark grout joint
+          fCtx.strokeStyle = 'rgba(3, 5, 9, 0.85)';
+          fCtx.lineWidth = 1.2;
+          fCtx.strokeRect(tx + 0.5, ty + 0.5, tile - 1, tile - 1);
+
+          // Hairline cracks on select tiles
+          if (seed === 3 || seed === 14 || seed === 24) {
+            fCtx.strokeStyle = 'rgba(2, 4, 8, 0.72)';
+            fCtx.lineWidth = 1;
+            fCtx.beginPath();
+            fCtx.moveTo(tx + 6, ty + 8);
+            fCtx.lineTo(tx + 18, ty + 19);
+            fCtx.lineTo(tx + 24, ty + 31);
+            fCtx.lineTo(tx + 38, ty + 40);
+            fCtx.moveTo(tx + 18, ty + 19);
+            fCtx.lineTo(tx + 31, ty + 14);
+            fCtx.stroke();
+          }
+
+          // Water/grime blotch on a few tiles
+          if (seed === 7 || seed === 19) {
+            const stain = fCtx.createRadialGradient(
+              tx + 26,
+              ty + 24,
+              2,
+              tx + 26,
+              ty + 24,
+              20
+            );
+            stain.addColorStop(0, 'rgba(6, 9, 12, 0.44)');
+            stain.addColorStop(1, 'rgba(6, 9, 12, 0)');
+            fCtx.fillStyle = stain;
+            fCtx.fillRect(tx, ty, tile, tile);
+          }
+        }
+      }
+
+      // Fine concrete mineral grain
+      for (let i = 0; i < 420; i++) {
+        const px = (i * 97 + 13) % fSize;
+        const py = (i * 53 + 29) % fSize;
+        fCtx.fillStyle =
+          i % 3 === 0 ? 'rgba(148, 163, 184, 0.035)' : 'rgba(2, 4, 7, 0.25)';
+        fCtx.fillRect(px, py, i % 4 === 0 ? 2 : 1, 1);
+      }
+
+      this.floorPattern = this.ctx.createPattern(floorCanvas, 'repeat');
+    }
+
+    // 2. Pre-baked weathered concrete/plaster wall pattern (96x96)
+    const wSize = 96;
+    const wallCanvas = document.createElement('canvas');
+    wallCanvas.width = wSize;
+    wallCanvas.height = wSize;
+    const wCtx = wallCanvas.getContext('2d');
+
+    if (wCtx) {
+      wCtx.fillStyle = '#151b26';
+      wCtx.fillRect(0, 0, wSize, wSize);
+
+      // Subtle concrete block bands
+      wCtx.strokeStyle = 'rgba(7, 10, 16, 0.55)';
+      wCtx.lineWidth = 1;
+      for (let y = 0; y < wSize; y += 24) {
+        wCtx.beginPath();
+        wCtx.moveTo(0, y + 0.5);
+        wCtx.lineTo(wSize, y + 0.5);
+        wCtx.stroke();
+      }
+
+      // Vertical damp streaks
+      for (let x = 10; x < wSize; x += 22) {
+        const streak = wCtx.createLinearGradient(x, 0, x, wSize);
+        streak.addColorStop(0, 'rgba(4, 7, 12, 0.35)');
+        streak.addColorStop(0.6, 'rgba(9, 13, 20, 0.08)');
+        streak.addColorStop(1, 'rgba(4, 7, 12, 0.28)');
+        wCtx.fillStyle = streak;
+        wCtx.fillRect(x, 0, 5, wSize);
+      }
+
+      // Plaster pitting & grain
+      for (let i = 0; i < 160; i++) {
+        const px = (i * 41 + 7) % wSize;
+        const py = (i * 67 + 11) % wSize;
+        wCtx.fillStyle =
+          i % 2 === 0 ? 'rgba(255, 255, 255, 0.025)' : 'rgba(0, 0, 0, 0.24)';
+        wCtx.fillRect(px, py, 2, 1);
+      }
+
+      this.wallPattern = this.ctx.createPattern(wallCanvas, 'repeat');
+    }
+  }
+
   private initParticles(): void {
     this.fogPuffs = [];
     this.dustMotes = [];
     this.ripples = [];
 
-    const fogCount = this.level.singleScreen ? 24 : 44;
+    const fogCount = this.level.singleScreen ? 32 : 64;
     for (let i = 0; i < fogCount; i++) {
       this.fogPuffs.push({
         x: Math.random() * this.level.worldWidth,
         y: Math.random() * this.level.worldHeight,
-        vx: (Math.random() - 0.5) * 16,
-        vy: (Math.random() - 0.5) * 8,
-        radius: 95 + Math.random() * 140,
-        alpha: 0.04 + Math.random() * 0.06,
+        vx: (Math.random() - 0.5) * 18 + (i % 3 === 0 ? 6 : -3),
+        vy: (Math.random() - 0.5) * 9,
+        radius: 105 + Math.random() * 165,
+        alpha: 0.045 + Math.random() * 0.075,
       });
     }
 
-    const dustCount = this.level.singleScreen ? 40 : 85;
+    const dustCount = this.level.singleScreen ? 75 : 165;
     for (let i = 0; i < dustCount; i++) {
       this.dustMotes.push({
         x: Math.random() * this.level.worldWidth,
         y: Math.random() * this.level.worldHeight,
-        vx: (Math.random() - 0.5) * 10,
-        vy: (Math.random() - 0.5) * 10,
-        size: 1 + Math.random() * 1.8,
-        alpha: 0.12 + Math.random() * 0.25,
+        vx: (Math.random() - 0.5) * 12,
+        vy: (Math.random() - 0.5) * 10 - 1.5,
+        size: 0.9 + Math.random() * 1.7,
+        alpha: 0.14 + Math.random() * 0.28,
       });
     }
   }
@@ -361,12 +723,14 @@ export class WhisperHallEngine {
       }
     }
 
-    // Cooldowns & status timers
     if (this.player.invulnTimer > 0) {
       this.player.invulnTimer = Math.max(0, this.player.invulnTimer - dt);
     }
     if (this.player.damageFlash > 0) {
       this.player.damageFlash = Math.max(0, this.player.damageFlash - dt * 2.2);
+    }
+    if (this.jumpScareAlpha > 0) {
+      this.jumpScareAlpha = Math.max(0, this.jumpScareAlpha - dt * 2.1);
     }
     if (this.shakeIntensity > 0) {
       this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 18);
@@ -381,22 +745,30 @@ export class WhisperHallEngine {
       this.activePulseAge = Math.max(0, this.activePulseAge - dt * 0.9);
     }
 
-    // Power outage surges in Level 2
+    // Power outage surges in Level 2 & Level 3
     if (!this.level.singleScreen) {
       if (this.globalPowerOutageTimer > 0) {
         this.globalPowerOutageTimer -= dt;
       } else {
         this.nextPowerOutageIn -= dt;
         if (this.nextPowerOutageIn <= 0) {
-          this.globalPowerOutageTimer = 2.1 + Math.random() * 1.4;
-          this.nextPowerOutageIn = 14 + Math.random() * 10;
+          this.globalPowerOutageTimer = this.level.id === 3 ? 3.2 : 2.1 + Math.random() * 1.4;
+          this.nextPowerOutageIn = this.level.id === 3 ? 16 + Math.random() * 8 : 14 + Math.random() * 10;
           this.audio.playLightFlicker();
+          if (this.level.id === 3) {
+            this.statusBanner = 'Hospital lights suddenly failed!';
+            this.statusBannerTimer = 2.4;
+          }
         }
       }
     }
 
     this.updatePlayer(dt);
+    this.updateAccessCards();
+    this.updateSwingingDoors(dt);
+    this.updateHospitalEvents(dt);
     this.updateMovingBlockers(dt);
+    this.updateHospitalMonster(dt);
     this.updateShadows(dt);
     this.updateWhispers(dt);
     this.updateParticles(dt);
@@ -410,6 +782,12 @@ export class WhisperHallEngine {
   }
 
   private updatePlayer(dt: number): void {
+    if (this.player.isHiding) {
+      this.player.vx = 0;
+      this.player.vy = 0;
+      return;
+    }
+
     let moveX = this.touchVector.x;
     let moveY = this.touchVector.y;
 
@@ -428,7 +806,6 @@ export class WhisperHallEngine {
     const targetVx = moveX * speed;
     const targetVy = moveY * speed;
 
-    // Smooth acceleration/damping
     const accel = Math.min(1, dt * 14);
     this.player.vx += (targetVx - this.player.vx) * accel;
     this.player.vy += (targetVy - this.player.vy) * accel;
@@ -436,14 +813,12 @@ export class WhisperHallEngine {
     const prevX = this.player.x;
     const prevY = this.player.y;
 
-    // Axis-separated collision for smooth wall sliding
     this.player.x += this.player.vx * dt;
     this.resolveObstacleCollisions('x');
 
     this.player.y += this.player.vy * dt;
     this.resolveObstacleCollisions('y');
 
-    // Clamp to world bounds
     this.player.x = Math.max(
       this.player.radius,
       Math.min(this.level.worldWidth - this.player.radius, this.player.x)
@@ -461,6 +836,23 @@ export class WhisperHallEngine {
         this.player.stepDistance = 0;
         const inPuddle = this.isPlayerInPuddle();
         this.audio.playFootstep(inPuddle);
+
+        // Emit footstep noise to Hospital Shadow Monster
+        if (this.monster.active && this.monster.state === 'PATROL') {
+          const noiseRange = inPuddle ? 290 : 210;
+          const distToMonster = Math.hypot(
+            this.monster.x - this.player.x,
+            this.monster.y - this.player.y
+          );
+          if (distToMonster <= noiseRange) {
+            this.monster.state = 'INVESTIGATE';
+            this.monster.targetPos = { x: this.player.x, y: this.player.y };
+            if (this.monster.growlCooldown <= 0) {
+              this.audio.playMonsterAlert(false);
+              this.monster.growlCooldown = 4.0;
+            }
+          }
+        }
       }
       if (!this.useMouseAim && mag > 0.1) {
         this.player.targetAngle = Math.atan2(moveY, moveX);
@@ -474,7 +866,6 @@ export class WhisperHallEngine {
       );
     }
 
-    // Smoothly turn flashlight toward targetAngle
     let diff = this.player.targetAngle - this.player.angle;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
@@ -482,34 +873,286 @@ export class WhisperHallEngine {
   }
 
   private resolveObstacleCollisions(axis: 'x' | 'y'): void {
-    const r = this.player.radius;
+    this.resolveCircleObstacles(this.player, this.player.radius, axis);
+  }
+
+  private resolveCircleObstacles(
+    pos: { x: number; y: number },
+    r: number,
+    axis: 'x' | 'y'
+  ): void {
     for (const obs of this.level.obstacles) {
-      const closestX = Math.max(obs.x, Math.min(this.player.x, obs.x + obs.w));
-      const closestY = Math.max(obs.y, Math.min(this.player.y, obs.y + obs.h));
-      const dx = this.player.x - closestX;
-      const dy = this.player.y - closestY;
+      const closestX = Math.max(obs.x, Math.min(pos.x, obs.x + obs.w));
+      const closestY = Math.max(obs.y, Math.min(pos.y, obs.y + obs.h));
+      const dx = pos.x - closestX;
+      const dy = pos.y - closestY;
       const distSq = dx * dx + dy * dy;
 
       if (distSq < r * r) {
         if (distSq === 0) {
-          // Center inside rect fallback
           if (axis === 'x') {
-            const leftDist = Math.abs(this.player.x - obs.x);
-            const rightDist = Math.abs(obs.x + obs.w - this.player.x);
-            this.player.x = leftDist < rightDist ? obs.x - r : obs.x + obs.w + r;
+            const leftDist = Math.abs(pos.x - obs.x);
+            const rightDist = Math.abs(obs.x + obs.w - pos.x);
+            pos.x = leftDist < rightDist ? obs.x - r : obs.x + obs.w + r;
           } else {
-            const topDist = Math.abs(this.player.y - obs.y);
-            const botDist = Math.abs(obs.y + obs.h - this.player.y);
-            this.player.y = topDist < botDist ? obs.y - r : obs.y + obs.h + r;
+            const topDist = Math.abs(pos.y - obs.y);
+            const botDist = Math.abs(obs.y + obs.h - pos.y);
+            pos.y = topDist < botDist ? obs.y - r : obs.y + obs.h + r;
           }
         } else {
           const dist = Math.sqrt(distSq);
           const overlap = r - dist;
-          this.player.x += (dx / dist) * overlap;
-          this.player.y += (dy / dist) * overlap;
+          pos.x += (dx / dist) * overlap;
+          pos.y += (dy / dist) * overlap;
         }
       }
     }
+  }
+
+  private updateAccessCards(): void {
+    if (!this.level.accessCards || this.player.isHiding) return;
+    for (const card of this.level.accessCards) {
+      if (card.collected) continue;
+      const dist = Math.hypot(this.player.x - card.x, this.player.y - card.y);
+      if (dist < 34) {
+        this.collectAccessCard(card);
+      }
+    }
+  }
+
+  private collectAccessCard(card: NonNullable<LevelConfig['accessCards']>[number]): void {
+    if (card.collected) return;
+    card.collected = true;
+    this.audio.playCardPickup();
+
+    const cards = this.level.accessCards ?? [];
+    const count = cards.filter((c) => c.collected).length;
+    const powerSolved = Boolean(this.level.powerPanel?.solved);
+    const exitDoor = this.level.doors.find((d) => d.isTrueExit);
+
+    if (count >= cards.length && powerSolved && exitDoor) {
+      exitDoor.isLocked = false;
+      this.statusBanner = `${card.label} collected (${count}/${cards.length})! Emergency Exit UNLOCKED!`;
+    } else if (count >= cards.length) {
+      this.statusBanner = `All 3 Access Cards found! Now restore Emergency Breaker Power.`;
+    } else {
+      this.statusBanner = `Collected ${card.label} (${count}/${cards.length})`;
+    }
+    this.statusBannerTimer = 4.0;
+
+    // Trigger unexpected jump scare on 2nd card collected
+    if (count === 2 && !this.jumpScareTriggered) {
+      this.triggerJumpScare('Something shrieked in the corridor!');
+    }
+    this.emitHudSnapshot();
+  }
+
+  private updateSwingingDoors(dt: number): void {
+    for (const door of this.level.doors) {
+      if (!door.isSwinging) continue;
+      if ((door.swingCooldown ?? 0) > 0) {
+        door.swingCooldown = Math.max(0, (door.swingCooldown ?? 0) - dt);
+      }
+      const cx = door.x + door.w / 2;
+      const cy = door.y + door.h / 2;
+      const dist = Math.hypot(this.player.x - cx, this.player.y - cy);
+      if (!door.swingOpen && dist < 115 && (door.swingCooldown ?? 0) <= 0) {
+        door.swingOpen = true;
+        door.swingCooldown = 5;
+        this.audio.playDoorCreak(false);
+      } else if (door.swingOpen && dist > 195 && (door.swingCooldown ?? 0) <= 0) {
+        door.swingOpen = false;
+        door.swingCooldown = 3;
+      }
+    }
+  }
+
+  private updateHospitalEvents(dt: number): void {
+    if (this.level.id !== 3) return;
+    this.nextRandomEventIn -= dt;
+    if (this.nextRandomEventIn <= 0) {
+      this.nextRandomEventIn = 10 + Math.random() * 8;
+      const roll = Math.random();
+      if (roll < 0.35) {
+        // Creepy patient room flatline beep
+        this.audio.playHospitalFlatline();
+        this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
+        this.statusBannerTimer = 2.5;
+      } else if (roll < 0.7) {
+        // Random spooky door opening automatically nearby
+        const swinging = this.level.doors.filter((d) => d.isSwinging);
+        if (swinging.length > 0) {
+          const pick = swinging[Math.floor(Math.random() * swinging.length)];
+          pick.swingOpen = !pick.swingOpen;
+          this.audio.playDoorCreak(false);
+        }
+      } else if (!this.jumpScareTriggered && this.elapsedTime > 18) {
+        this.triggerJumpScare('A shadow lunged across your vision!');
+      } else {
+        this.audio.playSuspenseStinger(false);
+      }
+    }
+  }
+
+  private triggerJumpScare(message: string): void {
+    this.jumpScareTriggered = true;
+    this.jumpScareAlpha = 1;
+    this.shakeIntensity = 7;
+    this.audio.playJumpScare();
+    this.statusBanner = message;
+    this.statusBannerTimer = 2.6;
+  }
+
+  private updateHospitalMonster(dt: number): void {
+    if (!this.monster.active || !this.level.hospitalMonster) return;
+    const cfg = this.level.hospitalMonster;
+    const m = this.monster;
+
+    if (m.growlCooldown > 0) m.growlCooldown -= dt;
+
+    const dxP = this.player.x - m.x;
+    const dyP = this.player.y - m.y;
+    const distP = Math.hypot(dxP, dyP);
+
+    // Heartbeat & footsteps audio cues
+    if (distP < 650) {
+      m.stepTimer -= dt;
+      if (m.stepTimer <= 0) {
+        m.stepTimer = m.state === 'CHASE' ? 0.34 : 0.56;
+        const pan = Math.max(-0.95, Math.min(0.95, (m.x - this.player.x) / 420));
+        const prox = Math.max(0.1, 1 - distP / 650);
+        this.audio.playMonsterStep(pan, prox);
+      }
+    }
+    if (distP < 270) {
+      m.heartbeatTimer -= dt;
+      if (m.heartbeatTimer <= 0) {
+        m.heartbeatTimer = distP < 150 ? 0.52 : 0.85;
+        this.audio.playHeartbeat();
+      }
+    }
+
+    // Detection logic (disabled while player is safely hidden unless seen entering)
+    const hasLOS =
+      !this.player.isHiding &&
+      this.hasLineOfSight(m.x, m.y, this.player.x, this.player.y);
+
+    if (hasLOS) {
+      const detectDist = this.player.flashlightOn ? 320 : 145;
+      if (distP <= detectDist) {
+        if (m.state !== 'CHASE') {
+          m.state = 'CHASE';
+          this.audio.playMonsterAlert(true);
+          this.statusBanner = 'The Hospital Stalker spotted you! Run or hide!';
+          this.statusBannerTimer = 2.6;
+        }
+        m.targetPos = { x: this.player.x, y: this.player.y };
+      }
+    }
+
+    // State movement
+    let speed = cfg.baseSpeed;
+    if (m.state === 'CHASE') {
+      speed = cfg.chaseSpeed;
+      if (!hasLOS) {
+        const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
+        if (distToTarget < 26) {
+          m.state = 'SEARCH_HIDING';
+          m.searchTimer = 2.6;
+          if (m.growlCooldown <= 0) {
+            this.audio.playMonsterAlert(false);
+            m.growlCooldown = 3.5;
+          }
+        }
+      }
+    } else if (m.state === 'INVESTIGATE') {
+      speed = cfg.baseSpeed * 1.18;
+      const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
+      if (distToTarget < 28) {
+        m.state = 'SEARCH_HIDING';
+        m.searchTimer = 2.0;
+      }
+    } else if (m.state === 'SEARCH_HIDING') {
+      speed = 35;
+      m.searchTimer -= dt;
+      // Check if monster watched player enter hiding nearby
+      if (
+        this.player.isHiding &&
+        m.sawPlayerHide &&
+        distP < 110
+      ) {
+        this.player.isHiding = false;
+        this.player.x = this.player.preHidePos.x;
+        this.player.y = this.player.preHidePos.y;
+        this.player.hidingSpot = null;
+        this.player.flashlightOn = true;
+        m.sawPlayerHide = false;
+        m.state = 'CHASE';
+        this.applyDamage(35, 'The Stalker tore open your hiding spot!');
+      } else if (m.searchTimer <= 0) {
+        m.state = 'PATROL';
+        m.sawPlayerHide = false;
+        m.targetPos = { ...cfg.patrolWaypoints[m.patrolIndex] };
+      }
+    } else {
+      // PATROL
+      const wp = cfg.patrolWaypoints[m.patrolIndex];
+      m.targetPos = wp;
+      if (Math.hypot(wp.x - m.x, wp.y - m.y) < 26) {
+        m.patrolIndex = (m.patrolIndex + 1) % cfg.patrolWaypoints.length;
+        m.targetPos = { ...cfg.patrolWaypoints[m.patrolIndex] };
+      }
+    }
+
+    const tx = m.targetPos.x - m.x;
+    const ty = m.targetPos.y - m.y;
+    const tDist = Math.hypot(tx, ty);
+    if (tDist > 2) {
+      const vx = (tx / tDist) * speed;
+      const vy = (ty / tDist) * speed;
+      m.x += vx * dt;
+      this.resolveCircleObstacles(m, m.radius, 'x');
+      m.y += vy * dt;
+      this.resolveCircleObstacles(m, m.radius, 'y');
+
+      m.stridePhase += speed * dt * 0.08;
+      m.angle = Math.atan2(ty, tx);
+    }
+
+    // Contact attack when player is not hidden
+    if (!this.player.isHiding && distP < this.player.radius + m.radius - 2) {
+      if (this.player.invulnTimer <= 0) {
+        this.applyDamage(30, 'Slashed by the Hospital Shadow Creature!');
+        if (distP > 0.01) {
+          this.player.x += ((this.player.x - m.x) / distP) * 32;
+          this.resolveObstacleCollisions('x');
+          this.player.y += ((this.player.y - m.y) / distP) * 32;
+          this.resolveObstacleCollisions('y');
+        }
+      }
+    }
+  }
+
+  private hasLineOfSight(ax: number, ay: number, bx: number, by: number): boolean {
+    const steps = Math.ceil(Math.hypot(bx - ax, by - ay) / 22);
+    if (steps <= 1) return true;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const px = ax + (bx - ax) * t;
+      const py = ay + (by - ay) * t;
+      for (const obs of this.level.obstacles) {
+        if (obs.kind !== 'wall') continue;
+        if (
+          px >= obs.x &&
+          px <= obs.x + obs.w &&
+          py >= obs.y &&
+          py <= obs.y + obs.h
+        ) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   private updateMovingBlockers(dt: number): void {
@@ -539,12 +1182,10 @@ export class WhisperHallEngine {
         }
       }
 
-      // Collision with player
       const distToPlayer = Math.hypot(this.player.x - mb.x, this.player.y - mb.y);
       if (distToPlayer < this.player.radius + mb.radius - 3) {
         if (this.player.invulnTimer <= 0) {
           this.applyDamage(mb.damage, 'Struck by a corridor shadow blocker!');
-          // Knockback push away from blocker
           if (distToPlayer > 0.01) {
             const pushX = ((this.player.x - mb.x) / distToPlayer) * 28;
             const pushY = ((this.player.y - mb.y) / distToPlayer) * 28;
@@ -570,12 +1211,18 @@ export class WhisperHallEngine {
     if (this.player.health <= 0) {
       this.running = false;
       this.audio.stopAmbience();
+      const cards = this.level.accessCards ?? [];
       this.callbacks.onGameOver({
         levelId: this.level.id,
         levelName: this.level.name,
         elapsedTime: this.elapsedTime,
         healthRemaining: 0,
-        reason: 'Your health gave out inside the haunted corridor.',
+        reason:
+          this.level.id === 3
+            ? 'The Hospital Shadow Creature caught you in the dark.'
+            : 'Your health gave out inside the haunted corridor.',
+        cardsCollected: cards.filter((c) => c.collected).length,
+        totalCards: cards.length,
       });
     }
   }
@@ -600,14 +1247,13 @@ export class WhisperHallEngine {
         s.x += s.driftVx * dt;
         s.y += s.driftVy * dt;
 
-        // Check if caught directly in flashlight beam
         const angleToShadow = Math.atan2(s.y - this.player.y, s.x - this.player.x);
         let rel = angleToShadow - this.player.angle;
         while (rel > Math.PI) rel -= Math.PI * 2;
         while (rel < -Math.PI) rel += Math.PI * 2;
         const dist = Math.hypot(s.x - this.player.x, s.y - this.player.y);
 
-        if (Math.abs(rel) < 0.35 && dist < 290) {
+        if (this.player.flashlightOn && Math.abs(rel) < 0.35 && dist < 290) {
           s.alpha -= dt * 1.8;
         } else {
           s.alpha = Math.min(0.65, s.alpha + dt * 0.45);
@@ -617,7 +1263,6 @@ export class WhisperHallEngine {
           s.active = false;
           s.alpha = 0;
           s.cooldown = 6 + Math.random() * 6;
-          // Reset position slightly
           s.x -= s.driftVx * 3.5;
           s.y -= s.driftVy * 3.5;
         }
@@ -625,27 +1270,76 @@ export class WhisperHallEngine {
     }
   }
 
-  private updateWhispers(dt: number): void {
-    const waypoints = this.level.whisperWaypoints;
-    if (waypoints.length === 0) return;
-
-    // Advance waypoint if player reaches current active waypoint
-    const activeWp = waypoints[this.currentWaypointIndex];
-    if (activeWp) {
-      const distToWp = Math.hypot(activeWp.x - this.player.x, activeWp.y - this.player.y);
-      if (
-        distToWp < 82 &&
-        this.currentWaypointIndex < waypoints.length - 1
-      ) {
-        this.currentWaypointIndex += 1;
-        this.trueWhispersFollowed += 1;
-        this.whisperTimer = 0.15;
+  private getLevel3WhisperTarget(): { x: number; y: number; hintText: string } {
+    const cards = this.level.accessCards ?? [];
+    const remaining = cards.filter((c) => !c.collected);
+    if (remaining.length > 0) {
+      let nearest = remaining[0];
+      let bestDist = Infinity;
+      for (const c of remaining) {
+        const d = Math.hypot(c.x - this.player.x, c.y - this.player.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = c;
+        }
       }
+      return {
+        x: nearest.x,
+        y: nearest.y,
+        hintText: `A faint whisper leads toward ${nearest.label} (${cards.length - remaining.length}/3 collected).`,
+      };
     }
 
-    const targetWp = waypoints[this.currentWaypointIndex];
-    const dx = targetWp.x - this.player.x;
-    const dy = targetWp.y - this.player.y;
+    if (this.level.powerPanel && !this.level.powerPanel.solved) {
+      return {
+        x: this.level.powerPanel.x + this.level.powerPanel.w / 2,
+        y: this.level.powerPanel.y + this.level.powerPanel.h / 2,
+        hintText: 'All 3 cards found! Follow whispers to the South-East Generator Room.',
+      };
+    }
+
+    const exitDoor = this.level.doors.find((d) => d.isTrueExit);
+    return {
+      x: exitDoor ? exitDoor.x : this.level.worldWidth - 44,
+      y: exitDoor ? exitDoor.y + exitDoor.h / 2 : 540,
+      hintText: 'Emergency Power is ONLINE! Follow whispers to the East Hospital Exit!',
+    };
+  }
+
+  private updateWhispers(dt: number): void {
+    let targetX: number;
+    let targetY: number;
+    let hintText: string | null = null;
+
+    if (this.level.id === 3) {
+      const t3 = this.getLevel3WhisperTarget();
+      targetX = t3.x;
+      targetY = t3.y;
+      hintText = t3.hintText;
+    } else {
+      const waypoints = this.level.whisperWaypoints;
+      if (waypoints.length === 0) return;
+
+      const activeWp = waypoints[this.currentWaypointIndex];
+      if (activeWp) {
+        const distToWp = Math.hypot(activeWp.x - this.player.x, activeWp.y - this.player.y);
+        if (distToWp < 82 && this.currentWaypointIndex < waypoints.length - 1) {
+          this.currentWaypointIndex += 1;
+          this.trueWhispersFollowed += 1;
+          this.whisperTimer = 0.15;
+        }
+      }
+
+      const targetWp = waypoints[this.currentWaypointIndex];
+      targetX = targetWp.x;
+      targetY = targetWp.y;
+      hintText = targetWp.hintText ?? null;
+    }
+
+    this.activeWhisperTarget = { x: targetX, y: targetY };
+
+    const dx = targetX - this.player.x;
+    const dy = targetY - this.player.y;
     const dist = Math.hypot(dx, dy);
 
     const angleToTarget = Math.atan2(dy, dx);
@@ -663,12 +1357,11 @@ export class WhisperHallEngine {
       this.lastWhisperDir = 'BACKWARD';
     }
 
-    const maxAudioDist = this.level.singleScreen ? 900 : 1200;
+    const maxAudioDist = this.level.singleScreen ? 900 : 1400;
     const distanceFactor = Math.max(0.22, 1 - dist / maxAudioDist);
     this.lastWhisperStrength = distanceFactor;
-    this.lastHintPrompt = targetWp.hintText ?? null;
+    this.lastHintPrompt = hintText;
 
-    // Pulse true whisper periodically (faster as you get closer)
     this.whisperTimer -= dt;
     if (this.whisperTimer <= 0) {
       this.whisperTimer = Math.max(1.35, 2.8 - distanceFactor * 1.15);
@@ -685,8 +1378,8 @@ export class WhisperHallEngine {
       });
 
       this.ripples.push({
-        x: targetWp.x,
-        y: targetWp.y,
+        x: targetX,
+        y: targetY,
         age: 0,
         maxAge: 1.4,
         isFalse: false,
@@ -694,13 +1387,12 @@ export class WhisperHallEngine {
     }
 
     // Misleading whispers from decoy doors in Level 2
-    if (!this.level.singleScreen) {
+    if (this.level.id === 2) {
       this.falseWhisperTimer -= dt;
       if (this.falseWhisperTimer <= 0) {
         this.falseWhisperTimer = 2.6 + Math.random() * 1.8;
         const decoyDoors = this.level.doors.filter((d) => d.emitsFalseWhisper);
         if (decoyDoors.length > 0) {
-          // Pick closest decoy door within 680px
           let nearest: CorridorDoor | null = null;
           let bestDist = 680;
           for (const d of decoyDoors) {
@@ -812,6 +1504,37 @@ export class WhisperHallEngine {
     return null;
   }
 
+  private getNearbyHidingSpot(): HidingSpot | null {
+    if (!this.level.hidingSpots) return null;
+    for (const h of this.level.hidingSpots) {
+      const cx = h.x + h.w / 2;
+      const cy = h.y + h.h / 2;
+      if (Math.hypot(this.player.x - cx, this.player.y - cy) < 62) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  private getNearbyAccessCard() {
+    if (!this.level.accessCards) return null;
+    for (const c of this.level.accessCards) {
+      if (c.collected) continue;
+      if (Math.hypot(this.player.x - c.x, this.player.y - c.y) < 58) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  private getNearbyPowerPanel() {
+    const p = this.level.powerPanel;
+    if (!p) return null;
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    return Math.hypot(this.player.x - cx, this.player.y - cy) < 68 ? p : null;
+  }
+
   private getActiveTutorialPrompt(): string | null {
     if (!this.level.tutorialPrompts) return null;
     for (const tp of this.level.tutorialPrompts) {
@@ -835,8 +1558,29 @@ export class WhisperHallEngine {
   }
 
   private emitHudSnapshot(): void {
-    const nearbyDoor = this.getNearbyDoor();
     const tutorial = this.getActiveTutorialPrompt();
+    const cards = this.level.accessCards ?? [];
+    const collectedCards = cards.filter((c) => c.collected).length;
+
+    let interactPrompt: string | null = null;
+    if (this.player.isHiding && this.player.hidingSpot) {
+      interactPrompt = `Press E to exit ${this.player.hidingSpot.label}`;
+    } else {
+      const card = this.getNearbyAccessCard();
+      const panel = this.getNearbyPowerPanel();
+      const spot = this.getNearbyHidingSpot();
+      const door = this.getNearbyDoor();
+
+      if (card) {
+        interactPrompt = `Press E to take ${card.label}`;
+      } else if (panel && !panel.solved) {
+        interactPrompt = `Press E to open ${panel.label}`;
+      } else if (spot) {
+        interactPrompt = `Press E to hide in ${spot.label}`;
+      } else if (door) {
+        interactPrompt = `Press E to inspect ${door.label}`;
+      }
+    }
 
     this.callbacks.onHudUpdate({
       levelId: this.level.id,
@@ -852,12 +1596,17 @@ export class WhisperHallEngine {
         activePulseAge: this.activePulseAge,
         hintPrompt: tutorial ?? this.lastHintPrompt,
       },
-      interactPrompt: nearbyDoor
-        ? `Press E to inspect ${nearbyDoor.label}`
-        : null,
+      interactPrompt,
       statusBanner: this.statusBanner,
       trueWhispersFollowed: this.trueWhispersFollowed,
       damageFlash: this.player.damageFlash,
+      cardsCollected: collectedCards,
+      totalCards: cards.length,
+      powerRestored: Boolean(this.level.powerPanel?.solved),
+      isHiding: this.player.isHiding,
+      flashlightOn: this.player.flashlightOn,
+      monsterState: this.monster.active ? this.monster.state : null,
+      jumpScareAlpha: this.jumpScareAlpha,
     });
   }
 
@@ -884,38 +1633,81 @@ export class WhisperHallEngine {
     ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
 
     this.renderCorridorFloor(ctx);
+    this.renderBloodStainsAndClues(ctx);
+    this.renderRoomLabels(ctx);
     this.renderPuddles(ctx);
-    this.renderDoors(ctx);
+    this.renderObstacleShadows(ctx);
+    this.renderHidingSpots(ctx);
+    this.renderPowerPanel(ctx);
+    this.renderAccessCards(ctx);
     this.renderObstacles(ctx);
+    this.renderDoors(ctx);
     this.renderWindows(ctx);
+    this.renderFluorescentFixtures(ctx);
     this.renderShadows(ctx);
     this.renderMovingBlockers(ctx);
-    this.renderPlayer(ctx);
+    this.renderHospitalMonster(ctx);
+    if (!this.player.isHiding) {
+      this.renderPlayer(ctx);
+    }
     this.renderFogAndDust(ctx);
 
     ctx.restore();
 
-    // Dynamic darkness, ceiling lights, and flashlight beam
     this.renderLightingLayer(shakeX, shakeY);
 
-    // Whisper directional acoustic arcs (drawn above darkness so player can perceive echoes!)
     ctx.save();
     ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
+    this.renderLitDustSparkles(ctx);
     this.renderWhisperRipples(ctx);
     ctx.restore();
 
+    // Subtle horror vignette framing
+    const vignette = ctx.createRadialGradient(
+      w / 2,
+      h / 2,
+      Math.min(w, h) * 0.28,
+      w / 2,
+      h / 2,
+      Math.max(w, h) * 0.72
+    );
+    vignette.addColorStop(0, 'rgba(2, 4, 9, 0)');
+    vignette.addColorStop(1, 'rgba(2, 4, 8, 0.48)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, w, h);
+
     this.renderDirectionalAwarenessEdge(ctx);
 
-    // Damage crimson vignette
+    // Hiding vignette peephole
+    if (this.player.isHiding) {
+      const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.14, w / 2, h / 2, w * 0.55);
+      grad.addColorStop(0, 'rgba(3, 5, 10, 0)');
+      grad.addColorStop(1, 'rgba(2, 3, 6, 0.88)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
+    // Jump scare apparition flash
+    if (this.jumpScareAlpha > 0.03) {
+      ctx.save();
+      ctx.globalAlpha = this.jumpScareAlpha * 0.65;
+      ctx.fillStyle = '#180509';
+      ctx.fillRect(0, 0, w, h);
+      ctx.translate(w / 2, h / 2);
+      ctx.fillStyle = '#040508';
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 95, 130, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f87171';
+      ctx.beginPath();
+      ctx.arc(-32, -26, 9, 0, Math.PI * 2);
+      ctx.arc(32, -26, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
     if (this.player.damageFlash > 0.02) {
-      const grad = ctx.createRadialGradient(
-        w / 2,
-        h / 2,
-        w * 0.2,
-        w / 2,
-        h / 2,
-        w * 0.65
-      );
+      const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.2, w / 2, h / 2, w * 0.65);
       grad.addColorStop(0, 'rgba(220, 38, 38, 0)');
       grad.addColorStop(1, `rgba(220, 38, 38, ${0.52 * this.player.damageFlash})`);
       ctx.fillStyle = grad;
@@ -924,49 +1716,201 @@ export class WhisperHallEngine {
   }
 
   private renderCorridorFloor(ctx: CanvasRenderingContext2D): void {
-    const { worldWidth, worldHeight } = this.level;
-    ctx.fillStyle = '#10141c';
+    const { worldWidth, worldHeight, id } = this.level;
+    ctx.fillStyle = this.floorPattern ?? '#10141c';
     ctx.fillRect(0, 0, worldWidth, worldHeight);
 
-    const tileSize = 48;
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.06)';
-    ctx.lineWidth = 1;
+    // Worn central corridor traffic path / clinical floor strip
+    const bandY = id === 3 ? 428 : worldHeight * 0.36;
+    const bandH = id === 3 ? 224 : worldHeight * 0.28;
+    const wornGrad = ctx.createLinearGradient(0, bandY, 0, bandY + bandH);
+    wornGrad.addColorStop(0, 'rgba(2, 4, 8, 0.22)');
+    wornGrad.addColorStop(0.5, 'rgba(148, 163, 184, 0.032)');
+    wornGrad.addColorStop(1, 'rgba(2, 4, 8, 0.22)');
+    ctx.fillStyle = wornGrad;
+    ctx.fillRect(28, bandY, worldWidth - 56, bandH);
 
-    ctx.beginPath();
-    for (let x = 0; x <= worldWidth; x += tileSize) {
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, worldHeight);
-    }
-    for (let y = 0; y <= worldHeight; y += tileSize) {
-      ctx.moveTo(0, y);
-      ctx.lineTo(worldWidth, y);
-    }
-    ctx.stroke();
+    // Subtle grime border along outer baseboards
+    ctx.strokeStyle = 'rgba(2, 4, 8, 0.55)';
+    ctx.lineWidth = 14;
+    ctx.strokeRect(28, 28, worldWidth - 56, worldHeight - 56);
 
-    // Alternating faint worn tiles
-    for (let x = 28; x < worldWidth - 28; x += tileSize) {
-      for (let y = 28; y < worldHeight - 28; y += tileSize) {
-        const hash = ((x * 37 + y * 17) % 11) / 11;
-        if (hash > 0.72) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.015)';
-          ctx.fillRect(x + 2, y + 2, tileSize - 4, tileSize - 4);
-        }
+    // Deterministic macro cracks & debris scuffs
+    ctx.save();
+    ctx.strokeStyle = 'rgba(2, 4, 8, 0.65)';
+    ctx.lineWidth = 1.4;
+    const crackCount = id === 1 ? 7 : 18;
+    for (let i = 0; i < crackCount; i++) {
+      const cx = ((i * 293 + id * 137) % Math.max(200, worldWidth - 160)) + 80;
+      const cy = ((i * 197 + id * 89) % Math.max(160, worldHeight - 140)) + 70;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + 18, cy + (i % 2 === 0 ? 11 : -10));
+      ctx.lineTo(cx + 31, cy + (i % 2 === 0 ? 22 : -18));
+      ctx.moveTo(cx + 18, cy + (i % 2 === 0 ? 11 : -10));
+      ctx.lineTo(cx + 12, cy + (i % 2 === 0 ? 24 : -22));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private renderBloodStainsAndClues(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.bloodStains) return;
+    for (const bs of this.level.bloodStains) {
+      ctx.save();
+      ctx.translate(bs.x, bs.y);
+      ctx.rotate(bs.angle);
+      const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, Math.max(bs.rx, bs.ry));
+      grad.addColorStop(0, 'rgba(127, 29, 29, 0.55)');
+      grad.addColorStop(1, 'rgba(69, 10, 10, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, bs.rx, bs.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (bs.clueText) {
+        ctx.rotate(-bs.angle);
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = 'rgba(248, 113, 113, 0.55)';
+        ctx.textAlign = 'center';
+        ctx.fillText(bs.clueText, 0, bs.ry + 14);
       }
+      ctx.restore();
+    }
+  }
+
+  private renderRoomLabels(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.roomLabels) return;
+    ctx.save();
+    ctx.font = '600 11px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
+    ctx.textAlign = 'center';
+    for (const rl of this.level.roomLabels) {
+      ctx.fillText(rl.title, rl.x, rl.y);
+    }
+    ctx.restore();
+  }
+
+  private renderHidingSpots(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.hidingSpots) return;
+    for (const h of this.level.hidingSpots) {
+      ctx.save();
+      const isActive = this.player.hidingSpot?.id === h.id;
+      ctx.fillStyle = h.kind === 'cabinet' ? '#1c2633' : '#1e2c3a';
+      ctx.fillRect(h.x, h.y, h.w, h.h);
+      ctx.strokeStyle = isActive ? '#38bdf8' : '#64748b';
+      ctx.lineWidth = isActive ? 2.2 : 1.4;
+      ctx.strokeRect(h.x, h.y, h.w, h.h);
+
+      if (h.kind === 'cabinet') {
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+        ctx.beginPath();
+        ctx.moveTo(h.x + h.w / 2, h.y + 4);
+        ctx.lineTo(h.x + h.w / 2, h.y + h.h - 4);
+        ctx.stroke();
+      } else {
+        // Curtained bed outline
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(h.x + 4, h.y + 4, h.w - 8, h.h - 8);
+      }
+      ctx.restore();
+    }
+  }
+
+  private renderPowerPanel(ctx: CanvasRenderingContext2D): void {
+    const p = this.level.powerPanel;
+    if (!p) return;
+    ctx.save();
+    ctx.fillStyle = p.solved ? '#0f291e' : '#2a1618';
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.strokeStyle = p.solved ? '#34d399' : '#f59e0b';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+
+    ctx.fillStyle = p.solved ? '#34d399' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(p.x + p.w - 10, p.y + 10, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private renderAccessCards(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.accessCards) return;
+    const pulse = 0.6 + 0.4 * Math.sin(this.elapsedTime * 4.2);
+    for (const card of this.level.accessCards) {
+      if (card.collected) continue;
+      ctx.save();
+      ctx.translate(card.x, card.y);
+      const rgb =
+        card.color === 'amber'
+          ? '245, 158, 11'
+          : card.color === 'cyan'
+            ? '34, 211, 238'
+            : '56, 189, 248';
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+      glow.addColorStop(0, `rgba(${rgb}, ${0.55 * pulse})`);
+      glow.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = `rgb(${rgb})`;
+      ctx.fillRect(-10, -7, 20, 14);
+      ctx.fillStyle = '#070b12';
+      ctx.fillRect(-7, -3, 14, 3);
+      ctx.restore();
     }
   }
 
   private renderPuddles(ctx: CanvasRenderingContext2D): void {
     for (const p of this.level.puddles) {
       ctx.save();
+      // Damp outer halo
+      const rim = ctx.createRadialGradient(p.x, p.y, p.ry * 0.2, p.x, p.y, Math.max(p.rx, p.ry) + 8);
+      rim.addColorStop(0, 'rgba(12, 22, 36, 0.58)');
+      rim.addColorStop(1, 'rgba(12, 22, 36, 0)');
+      ctx.fillStyle = rim;
+      ctx.beginPath();
+      ctx.ellipse(p.x, p.y, p.rx + 8, p.ry + 6, 0.12, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Main murky pool
       ctx.beginPath();
       ctx.ellipse(p.x, p.y, p.rx, p.ry, 0.12, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(30, 58, 95, 0.35)';
+      ctx.fillStyle = 'rgba(24, 48, 78, 0.45)';
       ctx.fill();
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.14)';
+      ctx.strokeStyle = 'rgba(125, 211, 252, 0.20)';
       ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Subtle glossy water specular crescent
+      ctx.beginPath();
+      ctx.ellipse(p.x - p.rx * 0.18, p.y - p.ry * 0.22, p.rx * 0.42, p.ry * 0.25, 0.12, 0, Math.PI);
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.14)';
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  private renderObstacleShadows(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    for (const obs of this.level.obstacles) {
+      // Soft offset drop shadow + tight contact ambient occlusion
+      ctx.fillStyle = 'rgba(2, 4, 8, 0.56)';
+      ctx.fillRect(obs.x + 6, obs.y + 7, obs.w, obs.h);
+      ctx.fillStyle = 'rgba(1, 2, 5, 0.42)';
+      ctx.fillRect(obs.x - 2, obs.y - 2, obs.w + 5, obs.h + 5);
+    }
+
+    if (this.level.hidingSpots) {
+      for (const h of this.level.hidingSpots) {
+        ctx.fillStyle = 'rgba(2, 4, 8, 0.48)';
+        ctx.fillRect(h.x + 5, h.y + 6, h.w, h.h);
+      }
+    }
+    ctx.restore();
   }
 
   private renderObstacles(ctx: CanvasRenderingContext2D): void {
@@ -978,52 +1922,145 @@ export class WhisperHallEngine {
   private drawSingleObstacle(ctx: CanvasRenderingContext2D, obs: Obstacle): void {
     ctx.save();
     if (obs.kind === 'wall') {
-      ctx.fillStyle = '#181e29';
+      ctx.fillStyle = this.wallPattern ?? '#161c27';
       ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
-      ctx.strokeStyle = '#2d3748';
-      ctx.lineWidth = 1.5;
-      ctx.strokeRect(obs.x + 0.5, obs.y + 0.5, obs.w - 1, obs.h - 1);
-    } else if (obs.kind === 'pillar') {
-      ctx.fillStyle = '#222a38';
-      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
-      ctx.strokeStyle = '#475569';
+
+      // Subtle top/left edge bevel highlight & bottom shadow baseboard
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.13)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(obs.x + 0.5, obs.y + obs.h - 0.5);
+      ctx.lineTo(obs.x + 0.5, obs.y + 0.5);
+      ctx.lineTo(obs.x + obs.w - 0.5, obs.y + 0.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#090d14';
       ctx.lineWidth = 2;
-      ctx.strokeRect(obs.x + 1, obs.y + 1, obs.w - 2, obs.h - 2);
+      ctx.strokeRect(obs.x + 0.5, obs.y + 0.5, obs.w - 1, obs.h - 1);
+
+      // Mold / rust wear bands on longer corridor walls
+      if (obs.w > 120) {
+        ctx.fillStyle = 'rgba(4, 7, 12, 0.34)';
+        for (let wx = obs.x + 36; wx < obs.x + obs.w - 28; wx += 95) {
+          ctx.fillRect(wx, obs.y + 2, 18, obs.h - 4);
+        }
+      }
+    } else if (obs.kind === 'elevator') {
+      // Recessed metallic shaft casing
+      ctx.fillStyle = '#181418';
+      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+      ctx.fillStyle = '#252932';
+      ctx.fillRect(obs.x + 4, obs.y + 4, obs.w - 8, obs.h - 10);
+
+      // Tarnished steel double doors + rust streaks
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.18)';
+      ctx.fillRect(obs.x + 12, obs.y + 8, 22, obs.h - 16);
+      ctx.strokeStyle = '#64748b';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(obs.x + obs.w * 0.47, obs.y + 4);
+      ctx.lineTo(obs.x + obs.w * 0.47, obs.y + obs.h - 6);
+      ctx.moveTo(obs.x + obs.w * 0.55, obs.y + 4);
+      ctx.lineTo(obs.x + obs.w * 0.55, obs.y + obs.h - 6);
+      ctx.stroke();
+
+      // Hazard threshold & dead red floor indicator
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(obs.x + 4, obs.y + obs.h - 5, obs.w - 8, 3);
+      ctx.strokeStyle = '#991b1b';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.arc(obs.x + obs.w / 2, obs.y + 6, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (obs.kind === 'surgicalTable') {
+      ctx.fillStyle = '#192430';
+      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+      ctx.fillStyle = '#233140';
+      ctx.fillRect(obs.x + 5, obs.y + 5, obs.w - 10, obs.h - 10);
+      ctx.strokeStyle = '#7dd3fc';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+      // Stained clinical cloth & surgical blood smear
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.52)';
+      ctx.fillRect(obs.x + 26, obs.y + 11, obs.w - 52, obs.h - 22);
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.18)';
+      ctx.fillRect(obs.x + 8, obs.y + 9, 14, obs.h - 18);
+    } else if (obs.kind === 'bed') {
+      ctx.fillStyle = '#1e2733';
+      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+      // Metal frame rails
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+      // Stained mattress & crumpled sheet
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.11)';
+      ctx.fillRect(obs.x + 5, obs.y + 5, obs.w - 10, obs.h - 10);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
+      ctx.fillRect(obs.x + 8, obs.y + 8, 20, obs.h - 16);
+      ctx.fillStyle = 'rgba(127, 29, 29, 0.22)';
+      ctx.fillRect(obs.x + 42, obs.y + 12, 24, obs.h - 24);
+    } else if (obs.kind === 'pillar') {
+      ctx.fillStyle = this.wallPattern ?? '#1d2533';
+      ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(obs.x + 2, obs.y + 2, obs.w - 4, obs.h - 4);
+      ctx.strokeStyle = '#0b0f17';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(obs.x + 0.5, obs.y + 0.5, obs.w - 1, obs.h - 1);
     } else if (obs.kind === 'gurney') {
-      ctx.fillStyle = '#27313f';
+      // Corner caster wheels
+      ctx.fillStyle = '#0b0f17';
+      ctx.fillRect(obs.x - 2, obs.y + 3, 4, 6);
+      ctx.fillRect(obs.x + obs.w - 2, obs.y + 3, 4, 6);
+      ctx.fillRect(obs.x - 2, obs.y + obs.h - 9, 4, 6);
+      ctx.fillRect(obs.x + obs.w - 2, obs.y + obs.h - 9, 4, 6);
+
+      ctx.fillStyle = '#232c3a';
       ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
       ctx.strokeStyle = '#64748b';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
-      // Mattress seam + pillow
       ctx.fillStyle = 'rgba(203, 213, 225, 0.14)';
       ctx.fillRect(obs.x + 6, obs.y + 6, obs.w - 12, obs.h - 12);
-      ctx.fillStyle = 'rgba(226, 232, 240, 0.22)';
-      ctx.fillRect(obs.x + 10, obs.y + 10, 22, obs.h - 20);
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.24)';
+      ctx.fillRect(obs.x + 10, obs.y + 9, 20, obs.h - 18);
     } else if (obs.kind === 'locker') {
-      ctx.fillStyle = '#1e2832';
+      ctx.fillStyle = '#1b242f';
       ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
       ctx.strokeStyle = '#475569';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
-      // Locker louver lines
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
-      for (let lx = obs.x + 24; lx < obs.x + obs.w - 6; lx += 24) {
-        ctx.beginPath();
-        ctx.moveTo(lx, obs.y + 4);
-        ctx.lineTo(lx, obs.y + obs.h - 4);
-        ctx.stroke();
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.24)';
+      for (let lx = obs.x; lx < obs.x + obs.w - 8; lx += 24) {
+        if (lx > obs.x) {
+          ctx.beginPath();
+          ctx.moveTo(lx, obs.y + 3);
+          ctx.lineTo(lx, obs.y + obs.h - 3);
+          ctx.stroke();
+        }
+        // Vent louvers on each locker bay
+        ctx.fillStyle = 'rgba(7, 10, 16, 0.72)';
+        ctx.fillRect(lx + 6, obs.y + 7, 12, 2);
+        ctx.fillRect(lx + 6, obs.y + 11, 12, 2);
       }
     } else {
-      ctx.fillStyle = '#2c241d';
+      // Weathered wooden crate with planks & cross-brace
+      ctx.fillStyle = '#271f18';
       ctx.fillRect(obs.x, obs.y, obs.w, obs.h);
       ctx.strokeStyle = '#5c4938';
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 1.6;
       ctx.strokeRect(obs.x, obs.y, obs.w, obs.h);
+      ctx.strokeStyle = 'rgba(92, 73, 56, 0.65)';
       ctx.beginPath();
-      ctx.moveTo(obs.x, obs.y);
-      ctx.lineTo(obs.x + obs.w, obs.y + obs.h);
+      ctx.moveTo(obs.x + 4, obs.y + 4);
+      ctx.lineTo(obs.x + obs.w - 4, obs.y + obs.h - 4);
+      ctx.moveTo(obs.x + 4, obs.y + obs.h - 4);
+      ctx.lineTo(obs.x + obs.w - 4, obs.y + 4);
       ctx.stroke();
+      ctx.strokeRect(obs.x + 4, obs.y + 4, obs.w - 8, obs.h - 8);
     }
     ctx.restore();
   }
@@ -1032,16 +2069,25 @@ export class WhisperHallEngine {
     if (!this.level.windows) return;
     for (const win of this.level.windows) {
       ctx.save();
-      ctx.fillStyle = '#0c1b2e';
+      ctx.fillStyle = '#071324';
       ctx.fillRect(win.x, win.y, win.w, win.h);
+
+      // Subtle moonlight sheen inside glass panes
+      const sheen = ctx.createLinearGradient(win.x, win.y, win.x + win.w, win.y + win.h);
+      sheen.addColorStop(0, 'rgba(125, 211, 252, 0.16)');
+      sheen.addColorStop(0.5, 'rgba(56, 189, 248, 0.04)');
+      sheen.addColorStop(1, 'rgba(125, 211, 252, 0.12)');
+      ctx.fillStyle = sheen;
+      ctx.fillRect(win.x + 1, win.y + 1, win.w - 2, win.h - 2);
+
       ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
       ctx.lineWidth = 1.2;
       ctx.strokeRect(win.x, win.y, win.w, win.h);
 
-      // Vertical window bars
+      // Iron security bars
       ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 2;
-      for (let bx = win.x + 18; bx < win.x + win.w - 6; bx += 18) {
+      ctx.lineWidth = 2.2;
+      for (let bx = win.x + 16; bx < win.x + win.w - 6; bx += 16) {
         ctx.beginPath();
         ctx.moveTo(bx, win.y);
         ctx.lineTo(bx, win.y + win.h);
@@ -1054,43 +2100,100 @@ export class WhisperHallEngine {
   private renderDoors(ctx: CanvasRenderingContext2D): void {
     for (const door of this.level.doors) {
       ctx.save();
+      if (door.isSwinging) {
+        const swingDir = door.facing === 'down' ? -1 : 1;
+        const radius = Math.min(48, door.w * 0.6);
+
+        // Floor swing arc guide
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(
+          door.x,
+          door.y + door.h / 2,
+          radius,
+          swingDir > 0 ? 0 : -Math.PI * 0.5,
+          swingDir > 0 ? Math.PI * 0.5 : 0
+        );
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Hinged door jambs
+        ctx.fillStyle = '#334155';
+        ctx.fillRect(door.x - 3, door.y + 2, 5, door.h - 4);
+        ctx.fillRect(door.x + door.w - 2, door.y + 2, 5, door.h - 4);
+
+        // Steel leaf
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        if (door.swingOpen) {
+          ctx.moveTo(door.x, door.y + door.h / 2);
+          ctx.lineTo(door.x, door.y + door.h / 2 + swingDir * radius);
+        } else {
+          ctx.moveTo(door.x, door.y + door.h / 2);
+          ctx.lineTo(door.x + door.w, door.y + door.h / 2);
+        }
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
       const pulse = 0.55 + 0.45 * Math.sin(this.elapsedTime * 3.2);
       const isTrue = door.isTrueExit;
+      const locked = Boolean(door.isLocked && isTrue);
 
-      // Door frame
-      ctx.fillStyle = door.inspected
-        ? '#3b1518'
-        : isTrue
-          ? '#132638'
-          : '#251a1d';
-      ctx.fillRect(door.x, door.y, door.w, door.h);
-
-      ctx.strokeStyle = door.inspected
-        ? '#ef4444'
-        : isTrue
-          ? `rgba(125, 211, 252, ${0.4 + 0.3 * pulse})`
-          : 'rgba(148, 163, 184, 0.45)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(door.x, door.y, door.w, door.h);
-
-      // Subtle threshold glow
+      // Door threshold light bleed
       const cx = door.x + door.w / 2;
       const cy = door.y + door.h / 2;
-      const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 48);
-      if (isTrue) {
-        glow.addColorStop(0, `rgba(56, 189, 248, ${0.22 * pulse})`);
+      const glow = ctx.createRadialGradient(cx, cy, 4, cx, cy, 56);
+      if (isTrue && !locked) {
+        glow.addColorStop(0, `rgba(56, 189, 248, ${0.28 * pulse})`);
         glow.addColorStop(1, 'rgba(56, 189, 248, 0)');
       } else if (door.emitsFalseWhisper) {
-        glow.addColorStop(0, `rgba(239, 68, 68, ${0.18 * pulse})`);
+        glow.addColorStop(0, `rgba(239, 68, 68, ${0.22 * pulse})`);
         glow.addColorStop(1, 'rgba(239, 68, 68, 0)');
       } else {
-        glow.addColorStop(0, 'rgba(148, 163, 184, 0.08)');
+        glow.addColorStop(0, 'rgba(245, 158, 11, 0.16)');
         glow.addColorStop(1, 'rgba(148, 163, 184, 0)');
       }
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(cx, cy, 48, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 56, 0, Math.PI * 2);
       ctx.fill();
+
+      // Heavy metal jamb & door leaf
+      ctx.fillStyle = '#0a0d14';
+      ctx.fillRect(door.x - 2, door.y - 2, door.w + 4, door.h + 4);
+
+      ctx.fillStyle = door.inspected
+        ? '#3b1518'
+        : isTrue && !locked
+          ? '#132638'
+          : '#251a1d';
+      ctx.fillRect(door.x, door.y, door.w, door.h);
+
+      // Observation glass slit & push handle bar
+      ctx.fillStyle =
+        isTrue && !locked
+          ? 'rgba(125, 211, 252, 0.42)'
+          : locked
+            ? 'rgba(245, 158, 11, 0.32)'
+            : 'rgba(148, 163, 184, 0.22)';
+      ctx.fillRect(door.x + 5, door.y + 12, door.w - 10, 18);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(door.x + 4, cy + 4, 4, 16);
+
+      ctx.strokeStyle = door.inspected
+        ? '#ef4444'
+        : isTrue && !locked
+          ? `rgba(125, 211, 252, ${0.5 + 0.3 * pulse})`
+          : isTrue && locked
+            ? '#f59e0b'
+            : 'rgba(148, 163, 184, 0.55)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(door.x, door.y, door.w, door.h);
 
       ctx.restore();
     }
@@ -1103,7 +2206,6 @@ export class WhisperHallEngine {
       ctx.globalAlpha = s.alpha;
       ctx.translate(s.x, s.y);
 
-      // Tall gaunt shadow silhouette
       const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, 32);
       grad.addColorStop(0, 'rgba(2, 4, 9, 0.95)');
       grad.addColorStop(1, 'rgba(2, 4, 9, 0)');
@@ -1112,7 +2214,6 @@ export class WhisperHallEngine {
       ctx.ellipse(0, 0, 18, 34, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Faint eerie eyes
       ctx.fillStyle = 'rgba(186, 230, 253, 0.65)';
       ctx.beginPath();
       ctx.arc(-4, -12, 1.8, 0, Math.PI * 2);
@@ -1130,7 +2231,6 @@ export class WhisperHallEngine {
 
       const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * 5.2 + mb.x);
 
-      // Danger aura
       const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + 22);
       aura.addColorStop(0, `rgba(220, 38, 38, ${0.45 * pulse})`);
       aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
@@ -1139,7 +2239,6 @@ export class WhisperHallEngine {
       ctx.arc(0, 0, mb.radius + 22, 0, Math.PI * 2);
       ctx.fill();
 
-      // Dark entity body
       ctx.fillStyle = '#090b10';
       ctx.beginPath();
       ctx.arc(0, 0, mb.radius, 0, Math.PI * 2);
@@ -1149,7 +2248,6 @@ export class WhisperHallEngine {
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      // Glowing crimson eyes
       ctx.fillStyle = '#fca5a5';
       ctx.beginPath();
       ctx.arc(-6, -4, 2.5, 0, Math.PI * 2);
@@ -1160,20 +2258,68 @@ export class WhisperHallEngine {
     }
   }
 
+  private renderHospitalMonster(ctx: CanvasRenderingContext2D): void {
+    if (!this.monster.active) return;
+    const m = this.monster;
+    ctx.save();
+    ctx.translate(m.x, m.y);
+    ctx.rotate(m.angle);
+
+    const sway = Math.sin(m.stridePhase) * 5;
+    const isChasing = m.state === 'CHASE';
+
+    const aura = ctx.createRadialGradient(0, 0, 6, 0, 0, 48);
+    aura.addColorStop(
+      0,
+      isChasing ? 'rgba(220, 38, 38, 0.55)' : 'rgba(153, 27, 27, 0.32)'
+    );
+    aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(0, 0, 48, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Long clawed shadow limbs
+    ctx.strokeStyle = '#07090f';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(4, -12);
+    ctx.lineTo(22 + sway * 0.4, -18);
+    ctx.moveTo(4, 12);
+    ctx.lineTo(22 - sway * 0.4, 18);
+    ctx.stroke();
+
+    // Hunched shadow torso
+    ctx.fillStyle = '#05070c';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 20, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = isChasing ? '#ef4444' : '#7f1d1d';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Glowing monster eyes
+    ctx.fillStyle = isChasing ? '#fecaca' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(10, -5, 2.8, 0, Math.PI * 2);
+    ctx.arc(10, 5, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   private renderPlayer(ctx: CanvasRenderingContext2D): void {
     const p = this.player;
     ctx.save();
     ctx.translate(p.x, p.y);
     ctx.rotate(p.angle);
 
-    // Invulnerability blink
     if (p.invulnTimer > 0 && Math.floor(p.invulnTimer * 14) % 2 === 0) {
       ctx.globalAlpha = 0.5;
     }
 
     const stride = Math.sin(p.stridePhase) * 3.2;
 
-    // Shoulders / coat
     ctx.fillStyle = '#334155';
     ctx.beginPath();
     ctx.ellipse(0, stride * 0.25, 11, 14, 0, 0, Math.PI * 2);
@@ -1182,13 +2328,11 @@ export class WhisperHallEngine {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Flashlight arm extended forward
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(8, 3, 12, 5);
-    ctx.fillStyle = '#fef08a';
+    ctx.fillStyle = p.flashlightOn ? '#fef08a' : '#475569';
     ctx.fillRect(19, 3.5, 3, 4);
 
-    // Survivor head
     ctx.fillStyle = '#cbd5e1';
     ctx.beginPath();
     ctx.arc(1, 0, 7.5, 0, Math.PI * 2);
@@ -1197,10 +2341,164 @@ export class WhisperHallEngine {
     ctx.restore();
   }
 
+  private evaluateCeilingLight(light: LevelConfig['ceilingLights'][number]): {
+    isLit: boolean;
+    intensity: number;
+    sputter: boolean;
+  } {
+    if (this.globalPowerOutageTimer > 0 && light.color !== 'red') {
+      return { isLit: false, intensity: 0, sputter: false };
+    }
+    const wave =
+      Math.sin(this.elapsedTime * light.flickerSpeed + light.phase) * 0.5 + 0.5;
+    const rapidBurst =
+      Math.sin(this.elapsedTime * 27.4 + light.phase * 5.1) * 0.5 + 0.5;
+    const ballastDip =
+      Math.sin(this.elapsedTime * 7.3 + light.phase * 2.7) > 0.84 &&
+      rapidBurst < 0.42;
+
+    const signal = wave * 0.68 + rapidBurst * 0.32;
+    const isLit = !ballastDip && signal > 1 - light.dutyCycle;
+    const sputter = ballastDip || signal < (1 - light.dutyCycle) + 0.08;
+    const intensity = isLit ? 0.42 + 0.52 * wave - (sputter ? 0.18 : 0) : 0;
+
+    return { isLit, intensity: Math.max(0, intensity), sputter };
+  }
+
+  private renderFluorescentFixtures(ctx: CanvasRenderingContext2D): void {
+    for (const light of this.level.ceilingLights) {
+      const state = this.evaluateCeilingLight(light);
+      ctx.save();
+      ctx.translate(light.x, light.y);
+
+      // Troffer housing casing
+      ctx.fillStyle = '#0f1622';
+      ctx.fillRect(-20, -6, 40, 12);
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-20, -6, 40, 12);
+
+      // Dual fluorescent glass tubes
+      const offTube = '#1e293b';
+      const litTube =
+        light.color === 'red'
+          ? '#fca5a5'
+          : light.color === 'amber'
+            ? '#fde68a'
+            : '#e0f2fe';
+      ctx.fillStyle = state.isLit ? litTube : offTube;
+      ctx.globalAlpha = state.isLit ? Math.max(0.45, state.intensity) : 0.7;
+      ctx.fillRect(-16, -3.5, 32, 2.5);
+      ctx.fillRect(-16, 1, 32, 2.5);
+      ctx.restore();
+    }
+  }
+
+  private rayIntersectAABB(
+    ox: number,
+    oy: number,
+    dx: number,
+    dy: number,
+    rx: number,
+    ry: number,
+    rw: number,
+    rh: number,
+    maxDist: number
+  ): number {
+    const invDx = dx === 0 ? 1e9 : 1 / dx;
+    const invDy = dy === 0 ? 1e9 : 1 / dy;
+
+    const t1 = (rx - ox) * invDx;
+    const t2 = (rx + rw - ox) * invDx;
+    const t3 = (ry - oy) * invDy;
+    const t4 = (ry + rh - oy) * invDy;
+
+    const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4));
+    const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4));
+
+    if (tmax < 0 || tmin > tmax || tmin > maxDist) {
+      return maxDist;
+    }
+    return tmin > 0 ? tmin : maxDist;
+  }
+
+  private computeFlashlightPolygon(
+    ox: number,
+    oy: number,
+    centerAngle: number,
+    spread: number,
+    maxDist: number
+  ): Vec2[] {
+    const occluders = this.level.obstacles.filter((obs) => {
+      if (
+        obs.kind !== 'wall' &&
+        obs.kind !== 'pillar' &&
+        obs.kind !== 'elevator' &&
+        obs.kind !== 'locker'
+      ) {
+        return false;
+      }
+      const cx = Math.max(obs.x, Math.min(ox, obs.x + obs.w));
+      const cy = Math.max(obs.y, Math.min(oy, obs.y + obs.h));
+      return Math.hypot(ox - cx, oy - cy) <= maxDist + 24;
+    });
+
+    const rayOffsets: number[] = [];
+    const steps = 42;
+    for (let i = 0; i <= steps; i++) {
+      rayOffsets.push(-spread + (2 * spread * i) / steps);
+    }
+
+    // Add exact obstacle corner rays inside the cone for razor-sharp shadow edges
+    for (const obs of occluders) {
+      const corners = [
+        [obs.x, obs.y],
+        [obs.x + obs.w, obs.y],
+        [obs.x, obs.y + obs.h],
+        [obs.x + obs.w, obs.y + obs.h],
+      ];
+      for (const [cx, cy] of corners) {
+        let rel = Math.atan2(cy - oy, cx - ox) - centerAngle;
+        while (rel > Math.PI) rel -= Math.PI * 2;
+        while (rel < -Math.PI) rel += Math.PI * 2;
+        if (Math.abs(rel) < spread) {
+          rayOffsets.push(rel - 0.002, rel + 0.002);
+        }
+      }
+    }
+
+    rayOffsets.sort((a, b) => a - b);
+
+    const points: Vec2[] = [{ x: ox, y: oy }];
+    for (const off of rayOffsets) {
+      const ang = centerAngle + off;
+      const dx = Math.cos(ang);
+      const dy = Math.sin(ang);
+      let closest = maxDist;
+      for (const obs of occluders) {
+        const hit = this.rayIntersectAABB(
+          ox,
+          oy,
+          dx,
+          dy,
+          obs.x,
+          obs.y,
+          obs.w,
+          obs.h,
+          closest
+        );
+        if (hit < closest) closest = hit;
+      }
+      points.push({ x: ox + dx * closest, y: oy + dy * closest });
+    }
+    return points;
+  }
+
   private renderFogAndDust(ctx: CanvasRenderingContext2D): void {
     for (const f of this.fogPuffs) {
       const grad = ctx.createRadialGradient(f.x, f.y, 10, f.x, f.y, f.radius);
       grad.addColorStop(0, `rgba(148, 163, 184, ${f.alpha})`);
+      grad.addColorStop(0.55, `rgba(100, 116, 139, ${f.alpha * 0.45})`);
       grad.addColorStop(1, 'rgba(148, 163, 184, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
@@ -1208,12 +2506,55 @@ export class WhisperHallEngine {
       ctx.fill();
     }
 
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.26)';
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.28)';
     for (const d of this.dustMotes) {
       ctx.globalAlpha = d.alpha;
       ctx.fillRect(d.x, d.y, d.size, d.size);
     }
     ctx.globalAlpha = 1;
+  }
+
+  private renderLitDustSparkles(ctx: CanvasRenderingContext2D): void {
+    if (
+      !this.player.flashlightOn ||
+      this.player.isHiding ||
+      !this.cachedBeamPolygon ||
+      this.cachedBeamPolygon.length < 3
+    ) {
+      return;
+    }
+    const coneSpread = 0.46;
+    const coneMax = 350;
+    const poly = this.cachedBeamPolygon;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(poly[0].x, poly[0].y);
+    for (let i = 1; i < poly.length; i++) {
+      ctx.lineTo(poly[i].x, poly[i].y);
+    }
+    ctx.closePath();
+    ctx.clip();
+
+    for (const d of this.dustMotes) {
+      const dx = d.x - this.player.x;
+      const dy = d.y - this.player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > coneMax || dist < 16) continue;
+
+      let rel = Math.atan2(dy, dx) - this.cachedAimAngle;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      if (Math.abs(rel) > coneSpread) continue;
+
+      const beamFactor = (1 - dist / coneMax) * (1 - Math.abs(rel) / coneSpread);
+      const shimmer = 0.55 + 0.45 * Math.sin(this.elapsedTime * 3.1 + d.x * 0.1);
+      ctx.fillStyle = `rgba(224, 242, 254, ${Math.min(0.65, beamFactor * shimmer * 0.72)})`;
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.size * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private renderLightingLayer(shakeX: number, shakeY: number): void {
@@ -1223,8 +2564,7 @@ export class WhisperHallEngine {
 
     lCtx.clearRect(0, 0, w, h);
 
-    // Deep pitch-black horror shroud
-    const baseDarkness = this.globalPowerOutageTimer > 0 ? 0.96 : 0.91;
+    const baseDarkness = this.globalPowerOutageTimer > 0 ? 0.96 : 0.915;
     lCtx.fillStyle = `rgba(3, 5, 9, ${baseDarkness})`;
     lCtx.fillRect(0, 0, w, h);
 
@@ -1232,51 +2572,99 @@ export class WhisperHallEngine {
     lCtx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
     lCtx.globalCompositeOperation = 'destination-out';
 
-    // Immediate survivor close-range awareness halo
+    const haloRadius = this.player.isHiding ? 62 : 88;
     const halo = lCtx.createRadialGradient(
       this.player.x,
       this.player.y,
       12,
       this.player.x,
       this.player.y,
-      92
+      haloRadius
     );
     halo.addColorStop(0, 'rgba(255, 255, 255, 0.88)');
     halo.addColorStop(1, 'rgba(255, 255, 255, 0)');
     lCtx.fillStyle = halo;
     lCtx.beginPath();
-    lCtx.arc(this.player.x, this.player.y, 92, 0, Math.PI * 2);
+    lCtx.arc(this.player.x, this.player.y, haloRadius, 0, Math.PI * 2);
     lCtx.fill();
 
-    // Flashlight cone
-    const coneLength = 340;
-    const coneSpread = 0.44;
-    const coneGrad = lCtx.createRadialGradient(
-      this.player.x,
-      this.player.y,
-      14,
-      this.player.x,
-      this.player.y,
-      coneLength
-    );
-    coneGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-    coneGrad.addColorStop(0.6, 'rgba(255, 255, 255, 0.72)');
-    coneGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    // Raycasted realistic flashlight beam with obstacle shadows
+    this.cachedBeamPolygon = null;
+    if (this.player.flashlightOn && !this.player.isHiding) {
+      const sway =
+        Math.sin(this.player.stridePhase * 0.5) * 0.016 +
+        Math.sin(this.elapsedTime * 1.9) * 0.006;
+      const aimAngle = this.player.angle + sway;
+      this.cachedAimAngle = aimAngle;
 
-    lCtx.fillStyle = coneGrad;
-    lCtx.beginPath();
-    lCtx.moveTo(this.player.x, this.player.y);
-    lCtx.arc(
-      this.player.x,
-      this.player.y,
-      coneLength,
-      this.player.angle - coneSpread,
-      this.player.angle + coneSpread
-    );
-    lCtx.closePath();
-    lCtx.fill();
+      const coneLength = 370;
+      const coneSpread = 0.49;
+      const poly = this.computeFlashlightPolygon(
+        this.player.x,
+        this.player.y,
+        aimAngle,
+        coneSpread,
+        coneLength
+      );
+      this.cachedBeamPolygon = poly;
 
-    // Flickering ceiling lights punch through darkness
+      lCtx.save();
+      lCtx.beginPath();
+      lCtx.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i++) {
+        lCtx.lineTo(poly[i].x, poly[i].y);
+      }
+      lCtx.closePath();
+      lCtx.clip();
+
+      // Wide outer penumbra spill
+      const outerGrad = lCtx.createRadialGradient(
+        this.player.x,
+        this.player.y,
+        12,
+        this.player.x,
+        this.player.y,
+        coneLength
+      );
+      outerGrad.addColorStop(0, 'rgba(255, 255, 255, 0.94)');
+      outerGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.56)');
+      outerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      lCtx.fillStyle = outerGrad;
+      lCtx.fillRect(
+        this.player.x - coneLength,
+        this.player.y - coneLength,
+        coneLength * 2,
+        coneLength * 2
+      );
+
+      // Narrow bright focused core hotspot
+      const innerGrad = lCtx.createRadialGradient(
+        this.player.x,
+        this.player.y,
+        10,
+        this.player.x,
+        this.player.y,
+        coneLength + 20
+      );
+      innerGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+      innerGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0.52)');
+      innerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      lCtx.fillStyle = innerGrad;
+      lCtx.beginPath();
+      lCtx.moveTo(this.player.x, this.player.y);
+      lCtx.arc(
+        this.player.x,
+        this.player.y,
+        coneLength + 20,
+        aimAngle - 0.21,
+        aimAngle + 0.21
+      );
+      lCtx.closePath();
+      lCtx.fill();
+
+      lCtx.restore();
+    }
+
     const activeLights: Array<{
       x: number;
       y: number;
@@ -1286,18 +2674,19 @@ export class WhisperHallEngine {
     }> = [];
 
     for (const light of this.level.ceilingLights) {
-      if (this.globalPowerOutageTimer > 0 && light.color !== 'red') {
+      const state = this.evaluateCeilingLight(light);
+      if (!state.isLit) {
+        if (
+          state.sputter &&
+          this.elapsedTime - this.lastFlickerAudioAt > 3.8 &&
+          Math.hypot(light.x - this.player.x, light.y - this.player.y) < 320
+        ) {
+          this.lastFlickerAudioAt = this.elapsedTime;
+          this.audio.playLightFlicker();
+        }
         continue;
       }
-      const wave =
-        Math.sin(this.elapsedTime * light.flickerSpeed + light.phase) * 0.5 +
-        0.5;
-      const noise =
-        Math.sin(this.elapsedTime * 23.7 + light.phase * 3) * 0.5 + 0.5;
-      const isLit = wave * 0.7 + noise * 0.3 > 1 - light.dutyCycle;
-      if (!isLit) continue;
 
-      const intensity = 0.45 + 0.45 * wave;
       const lg = lCtx.createRadialGradient(
         light.x,
         light.y,
@@ -1306,7 +2695,8 @@ export class WhisperHallEngine {
         light.y,
         light.radius
       );
-      lg.addColorStop(0, `rgba(255, 255, 255, ${0.78 * intensity})`);
+      lg.addColorStop(0, `rgba(255, 255, 255, ${0.82 * state.intensity})`);
+      lg.addColorStop(0.65, `rgba(255, 255, 255, ${0.28 * state.intensity})`);
       lg.addColorStop(1, 'rgba(255, 255, 255, 0)');
       lCtx.fillStyle = lg;
       lCtx.beginPath();
@@ -1318,18 +2708,51 @@ export class WhisperHallEngine {
         y: light.y,
         radius: light.radius,
         color: light.color,
-        intensity,
+        intensity: state.intensity,
       });
     }
 
     lCtx.restore();
 
-    // Composite darkness mask onto main canvas
     this.ctx.drawImage(this.lightCanvas, 0, 0);
 
-    // Add colored atmospheric tints from active ceiling lights & flashlight
     this.ctx.save();
     this.ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
+
+    // Volumetric flashlight tint clipped to shadow polygon
+    if (this.cachedBeamPolygon && this.cachedBeamPolygon.length > 2) {
+      const poly = this.cachedBeamPolygon;
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i++) {
+        this.ctx.lineTo(poly[i].x, poly[i].y);
+      }
+      this.ctx.closePath();
+      this.ctx.clip();
+
+      const beamTint = this.ctx.createRadialGradient(
+        this.player.x,
+        this.player.y,
+        8,
+        this.player.x,
+        this.player.y,
+        365
+      );
+      beamTint.addColorStop(0, 'rgba(241, 245, 249, 0.14)');
+      beamTint.addColorStop(0.45, 'rgba(219, 234, 254, 0.06)');
+      beamTint.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      this.ctx.fillStyle = beamTint;
+      this.ctx.fillRect(
+        this.player.x - 375,
+        this.player.y - 375,
+        750,
+        750
+      );
+      this.ctx.restore();
+    }
+
+    // Ceiling fluorescent glow spill
     for (const al of activeLights) {
       const tint = this.ctx.createRadialGradient(
         al.x,
@@ -1341,10 +2764,10 @@ export class WhisperHallEngine {
       );
       const rgba =
         al.color === 'red'
-          ? `rgba(220, 38, 38, ${0.14 * al.intensity})`
+          ? `rgba(220, 38, 38, ${0.15 * al.intensity})`
           : al.color === 'amber'
-            ? `rgba(217, 119, 6, ${0.11 * al.intensity})`
-            : `rgba(56, 189, 248, ${0.12 * al.intensity})`;
+            ? `rgba(217, 119, 6, ${0.12 * al.intensity})`
+            : `rgba(56, 189, 248, ${0.13 * al.intensity})`;
       tint.addColorStop(0, rgba);
       tint.addColorStop(1, 'rgba(0, 0, 0, 0)');
       this.ctx.fillStyle = tint;
@@ -1377,18 +2800,15 @@ export class WhisperHallEngine {
   }
 
   private renderDirectionalAwarenessEdge(ctx: CanvasRenderingContext2D): void {
-    const waypoints = this.level.whisperWaypoints;
-    const wp = waypoints[this.currentWaypointIndex];
-    if (!wp || this.activePulseAge <= 0.02) return;
+    if (this.activePulseAge <= 0.02) return;
 
-    const dx = wp.x - this.player.x;
-    const dy = wp.y - this.player.y;
+    const dx = this.activeWhisperTarget.x - this.player.x;
+    const dy = this.activeWhisperTarget.y - this.player.y;
     const angle = Math.atan2(dy, dx);
 
     const px = this.player.x - this.camera.x;
     const py = this.player.y - this.camera.y;
 
-    // Subtle directional wave arc around the player showing whisper origin
     const distFromPlayer = 44 + (1 - this.activePulseAge) * 18;
     ctx.save();
     ctx.beginPath();

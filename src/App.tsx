@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ElectricityPuzzleModal } from './components/ElectricityPuzzleModal';
 import { GameHUD } from './components/GameHUD';
 import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
@@ -24,6 +25,13 @@ const INITIAL_HUD: HudSnapshot = {
   statusBanner: null,
   trueWhispersFollowed: 0,
   damageFlash: 0,
+  cardsCollected: 0,
+  totalCards: 0,
+  powerRestored: false,
+  isHiding: false,
+  flashlightOn: true,
+  monsterState: null,
+  jumpScareAlpha: 0,
 };
 
 export default function App() {
@@ -55,6 +63,9 @@ export default function App() {
       onGameOver: (result) => {
         setLastResult(result);
         setScreen('GAME_OVER');
+      },
+      onOpenPuzzle: () => {
+        setScreen('PUZZLE');
       },
     });
     engineRef.current = engine;
@@ -130,6 +141,25 @@ export default function App() {
     engineRef.current?.triggerInteract();
   }, []);
 
+  const handleToggleFlashlight = useCallback(() => {
+    engineRef.current?.toggleFlashlight();
+  }, []);
+
+  const handleSolvePuzzle = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.completePowerPuzzle();
+    engine.setPaused(false);
+    setScreen('PLAYING');
+  }, []);
+
+  const handleCancelPuzzle = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setPaused(false);
+    setScreen('PLAYING');
+  }, []);
+
   const handleTouchMove = useCallback((vec: Vec2) => {
     engineRef.current?.setTouchVector(vec);
   }, []);
@@ -154,6 +184,11 @@ export default function App() {
           handleResume();
           return;
         }
+        if (screen === 'PUZZLE') {
+          e.preventDefault();
+          handleCancelPuzzle();
+          return;
+        }
       }
 
       if (e.code === 'KeyR' && (screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER')) {
@@ -163,6 +198,12 @@ export default function App() {
       }
 
       if (screen !== 'PLAYING') return;
+
+      if (e.code === 'KeyF' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.toggleFlashlight();
+        return;
+      }
 
       if (
         e.code === 'ArrowUp' ||
@@ -200,7 +241,7 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, handlePause, handleResume, handleRestart, handleToggleMute]);
+  }, [screen, handlePause, handleResume, handleRestart, handleToggleMute, handleCancelPuzzle]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#050609] select-none">
@@ -216,13 +257,14 @@ export default function App() {
       />
 
       {/* Active Gameplay HUD & Optional Mobile Touch Controls */}
-      {(screen === 'PLAYING' || screen === 'PAUSED') && (
+      {(screen === 'PLAYING' || screen === 'PAUSED' || screen === 'PUZZLE') && (
         <>
           <GameHUD
             hud={hud}
             isMuted={isMuted}
             showTouchControls={showTouchControls}
             onToggleMute={handleToggleMute}
+            onToggleFlashlight={handleToggleFlashlight}
             onPause={handlePause}
             onRestart={handleRestart}
             onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
@@ -237,19 +279,30 @@ export default function App() {
         </>
       )}
 
+      {/* Hospital Electricity Breaker Puzzle */}
+      {screen === 'PUZZLE' && (
+        <ElectricityPuzzleModal
+          onSolve={handleSolvePuzzle}
+          onCancel={handleCancelPuzzle}
+          onSwitchSound={() => audioRef.current?.playSwitchClick()}
+        />
+      )}
+
       {/* Main Menu, Pause, Victory & Game Over Screens */}
-      <MenuOverlays
-        screen={screen}
-        selectedLevel={selectedLevel}
-        isMuted={isMuted}
-        lastResult={lastResult}
-        onSelectLevel={(lvl) => setSelectedLevel(lvl)}
-        onStartGame={handleStartGame}
-        onResume={handleResume}
-        onRestart={handleRestart}
-        onMainMenu={handleMainMenu}
-        onToggleMute={handleToggleMute}
-      />
+      {screen !== 'PUZZLE' && (
+        <MenuOverlays
+          screen={screen}
+          selectedLevel={selectedLevel}
+          isMuted={isMuted}
+          lastResult={lastResult}
+          onSelectLevel={(lvl) => setSelectedLevel(lvl)}
+          onStartGame={handleStartGame}
+          onResume={handleResume}
+          onRestart={handleRestart}
+          onMainMenu={handleMainMenu}
+          onToggleMute={handleToggleMute}
+        />
+      )}
     </div>
   );
 }

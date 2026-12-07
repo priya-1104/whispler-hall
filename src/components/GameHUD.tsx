@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Flashlight,
   Gamepad2,
   Pause,
   RotateCcw,
@@ -16,6 +17,7 @@ interface GameHUDProps {
   isMuted: boolean;
   showTouchControls: boolean;
   onToggleMute: () => void;
+  onToggleFlashlight: () => void;
   onPause: () => void;
   onRestart: () => void;
   onToggleTouchControls: () => void;
@@ -47,6 +49,7 @@ export function GameHUD({
   isMuted,
   showTouchControls,
   onToggleMute,
+  onToggleFlashlight,
   onPause,
   onRestart,
   onToggleTouchControls,
@@ -90,9 +93,29 @@ export function GameHUD({
                 ·
               </span>
 
-              {/* Survival Timer */}
+              {/* Survival Timer or Level 3 Objectives */}
               <div className="font-mono-tabular text-xs font-medium">
-                {hud.timeRemaining !== null ? (
+                {hud.levelId === 3 ? (
+                  <span className="text-slate-200">
+                    Cards {hud.cardsCollected}/{hud.totalCards}
+                    <span className="mx-1.5 text-slate-600">·</span>
+                    <span className={hud.powerRestored ? 'text-emerald-400' : 'text-amber-300'}>
+                      {hud.powerRestored ? 'Power On' : 'Power Off'}
+                    </span>
+                    {hud.isHiding && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span className="text-sky-300">Hiding</span>
+                      </>
+                    )}
+                    {!hud.isHiding && hud.monsterState === 'CHASE' && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span className="text-red-400 font-semibold">Hunted</span>
+                      </>
+                    )}
+                  </span>
+                ) : hud.timeRemaining !== null ? (
                   <span className={lowTime ? 'text-red-400 font-semibold' : 'text-slate-200'}>
                     Time {formatTime(hud.timeRemaining)}
                   </span>
@@ -189,6 +212,20 @@ export function GameHUD({
                 <span className="hidden sm:inline">Sound On</span>
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleFlashlight}
+            title="Toggle Flashlight (F)"
+            aria-label="Toggle Flashlight"
+            className={`flex h-10 items-center gap-1.5 px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 whitespace-nowrap shrink-0 ${
+              hud.flashlightOn
+                ? 'text-amber-300 hover:bg-slate-800/80'
+                : 'text-slate-500 hover:bg-slate-800/80 hover:text-slate-200'
+            }`}
+          >
+            <Flashlight className="h-4 w-4" />
           </button>
 
           <button

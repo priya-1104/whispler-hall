@@ -2,6 +2,7 @@ export type GameScreenState =
   | 'TITLE_MENU'
   | 'PLAYING'
   | 'PAUSED'
+  | 'PUZZLE'
   | 'VICTORY'
   | 'GAME_OVER';
 
@@ -20,7 +21,15 @@ export interface Rect {
 }
 
 export interface Obstacle extends Rect {
-  kind: 'wall' | 'pillar' | 'gurney' | 'locker' | 'crate';
+  kind:
+    | 'wall'
+    | 'pillar'
+    | 'gurney'
+    | 'locker'
+    | 'crate'
+    | 'elevator'
+    | 'surgicalTable'
+    | 'bed';
   label?: string;
 }
 
@@ -43,6 +52,9 @@ export interface CorridorDoor extends Rect {
   emitsFalseWhisper?: boolean;
   facing: 'up' | 'down' | 'left' | 'right';
   inspected?: boolean;
+  isSwinging?: boolean;
+  swingOpen?: boolean;
+  swingCooldown?: number;
 }
 
 export interface WhisperWaypoint {
@@ -79,6 +91,51 @@ export interface ShadowApparition {
   cooldown: number;
 }
 
+export interface AccessCardItem {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  color: 'blue' | 'amber' | 'cyan';
+  collected: boolean;
+}
+
+export interface HidingSpot extends Rect {
+  id: string;
+  label: string;
+  kind: 'cabinet' | 'wardBed';
+}
+
+export interface PowerPanel extends Rect {
+  id: string;
+  label: string;
+  solved: boolean;
+}
+
+export interface BloodStain {
+  x: number;
+  y: number;
+  rx: number;
+  ry: number;
+  angle: number;
+  clueText?: string;
+}
+
+export interface RoomLabel {
+  x: number;
+  y: number;
+  title: string;
+}
+
+export type MonsterAlertState = 'PATROL' | 'INVESTIGATE' | 'CHASE' | 'SEARCH_HIDING';
+
+export interface HospitalMonsterConfig {
+  start: Vec2;
+  patrolWaypoints: Vec2[];
+  baseSpeed: number;
+  chaseSpeed: number;
+}
+
 export interface LevelConfig {
   id: number;
   name: string;
@@ -87,7 +144,7 @@ export interface LevelConfig {
   worldWidth: number;
   worldHeight: number;
   singleScreen: boolean;
-  timeLimitSeconds: number | null; // null = no time pressure (Level 1)
+  timeLimitSeconds: number | null; // null = no time pressure
   playerStart: Vec2;
   playerStartAngle: number;
   obstacles: Obstacle[];
@@ -105,6 +162,13 @@ export interface LevelConfig {
     radius: number;
     text: string;
   }>;
+  // Level 3 Hospital extensions
+  accessCards?: AccessCardItem[];
+  hidingSpots?: HidingSpot[];
+  powerPanel?: PowerPanel;
+  bloodStains?: BloodStain[];
+  roomLabels?: RoomLabel[];
+  hospitalMonster?: HospitalMonsterConfig;
 }
 
 export interface WhisperTelemetry {
@@ -127,6 +191,14 @@ export interface HudSnapshot {
   statusBanner: string | null;
   trueWhispersFollowed: number;
   damageFlash: number;
+  // Level 3 telemetry
+  cardsCollected: number;
+  totalCards: number;
+  powerRestored: boolean;
+  isHiding: boolean;
+  flashlightOn: boolean;
+  monsterState: MonsterAlertState | null;
+  jumpScareAlpha: number;
 }
 
 export interface LevelResult {
@@ -135,4 +207,6 @@ export interface LevelResult {
   elapsedTime: number;
   healthRemaining: number;
   reason?: string;
+  cardsCollected?: number;
+  totalCards?: number;
 }
