@@ -312,7 +312,7 @@ export class WhisperHallEngine {
     }
     this.paused = false;
     this.running = true;
-    this.audio.startAmbience();
+    this.audio.startAmbience(this.level.id);
     this.lastTimestamp = performance.now();
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
@@ -331,7 +331,9 @@ export class WhisperHallEngine {
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
-    if (!paused && this.running) {
+    if (paused) {
+      this.audio.setEnemyProximity(0, 0, false);
+    } else if (this.running) {
       this.lastTimestamp = performance.now();
     }
   }
@@ -564,10 +566,13 @@ export class WhisperHallEngine {
     const door = this.getNearbyDoor();
     if (!door) return;
 
-    this.audio.playDoorCreak(door.isTrueExit && !door.isLocked);
+    const doorCx = door.x + door.w / 2;
+    const doorCy = door.y + door.h / 2;
+    const doorPan = Math.max(-0.95, Math.min(0.95, (doorCx - this.player.x) / 280));
+    this.audio.playDoorCreak(door.isTrueExit && !door.isLocked, doorPan);
     this.notifyMonsterNoise(
-      door.x + door.w / 2,
-      door.y + door.h / 2,
+      doorCx,
+      doorCy,
       290,
       'sound'
     );
@@ -871,12 +876,26 @@ export class WhisperHallEngine {
           this.globalPowerOutageTimer = this.level.id === 3 ? 3.2 : 2.1 + Math.random() * 1.4;
           this.nextPowerOutageIn = this.level.id === 3 ? 16 + Math.random() * 8 : 14 + Math.random() * 10;
           this.audio.playLightFlicker();
+          if (Math.random() < 0.55) {
+            this.audio.playSuddenHorrorEvent(
+              'vent_bang',
+              Math.random() * 1.4 - 0.7
+            );
+          }
           if (this.level.id === 3) {
             this.statusBanner = 'Hospital lights suddenly failed!';
             this.statusBannerTimer = 2.4;
           }
         }
       }
+    }
+
+    // Panicked player breathing at low health
+    if (this.player.health <= 38 && !this.player.isHiding) {
+      this.audio.playScaryBreathing({
+        kind: 'player_panicked',
+        intensity: Math.max(0.45, 1 - this.player.health / 45),
+      });
     }
 
     this.updateFlashlightBattery(dt);
@@ -1230,7 +1249,8 @@ export class WhisperHallEngine {
       if (!door.swingOpen && dist < 115 && (door.swingCooldown ?? 0) <= 0) {
         door.swingOpen = true;
         door.swingCooldown = 5;
-        this.audio.playDoorCreak(false);
+        const pan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 360));
+        this.audio.playDoorCreak(false, pan);
         this.notifyMonsterNoise(cx, cy, 290, 'sound');
       } else if (door.swingOpen && dist > 195 && (door.swingCooldown ?? 0) <= 0) {
         door.swingOpen = false;
@@ -1245,30 +1265,39 @@ export class WhisperHallEngine {
     if (this.nextRandomEventIn <= 0) {
       this.nextRandomEventIn = 10 + Math.random() * 8;
       const roll = Math.random();
-      if (roll < 0.35) {
+      if (roll < 0.28) {
         // Creepy patient room flatline beep draws nearby monster attention
         this.audio.playHospitalFlatline();
         this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
         this.statusBannerTimer = 2.5;
         this.notifyMonsterNoise(this.player.x, this.player.y, 350, 'sound');
-      } else if (roll < 0.7) {
+      } else if (roll < 0.54) {
         // Random spooky door opening automatically nearby
         const swinging = this.level.doors.filter((d) => d.isSwinging);
         if (swinging.length > 0) {
           const pick = swinging[Math.floor(Math.random() * swinging.length)];
           pick.swingOpen = !pick.swingOpen;
-          this.audio.playDoorCreak(false);
-          this.notifyMonsterNoise(
-            pick.x + pick.w / 2,
-            pick.y + pick.h / 2,
-            280,
-            'sound'
-          );
+          const cx = pick.x + pick.w / 2;
+          const cy = pick.y + pick.h / 2;
+          const pan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 420));
+          this.audio.playDoorCreak(false, pan);
+          this.notifyMonsterNoise(cx, cy, 280, 'sound');
+        }
+      } else if (roll < 0.75) {
+        // Distant unseen footsteps or clinical hospital environmental sound
+        const pan = Math.random() * 1.6 - 0.8;
+        if (Math.random() < 0.5) {
+          this.audio.playDistantFootsteps(pan, 0.72);
+        } else {
+          this.audio.playHospitalEnvironmentSound(pan);
         }
       } else if (!this.jumpScareTriggered && this.elapsedTime > 18) {
         this.triggerJumpScare('A shadow lunged across your vision!');
       } else {
-        this.audio.playSuspenseStinger(false);
+        this.audio.playSuddenHorrorEvent(
+          undefined,
+          Math.random() * 1.6 - 0.8
+        );
       }
     }
   }
@@ -1481,8 +1510,24 @@ export class WhisperHallEngine {
     const dxP = this.player.x - m.x;
     const dyP = this.player.y - m.y;
     const distP = Math.hypot(dxP, dyP);
+    const monsterPan = Math.max(-0.95, Math.min(0.95, (m.x - this.player.x) / 420));
 
-    // Heartbeat & footsteps audio cues
+    // Continuous proximity tension audio + creature breathing + footsteps + heartbeat
+    const proximityNorm = distP < 480 ? Math.max(0, 1 - distP / 480) : 0;
+    this.audio.setEnemyProximity(
+      proximityNorm,
+      monsterPan,
+      m.state === 'CHASE'
+    );
+
+    if (distP < 285) {
+      this.audio.playScaryBreathing({
+        kind: 'stalker_ragged',
+        pan: monsterPan,
+        intensity: Math.max(0.35, 1 - distP / 285),
+      });
+    }
+
     if (distP < 650) {
       m.stepTimer -= dt;
       if (m.stepTimer <= 0) {
@@ -1492,9 +1537,8 @@ export class WhisperHallEngine {
             : m.state === 'INVESTIGATE'
               ? 0.45 / diff.speedMult
               : 0.56 / diff.speedMult;
-        const pan = Math.max(-0.95, Math.min(0.95, (m.x - this.player.x) / 420));
         const prox = Math.max(0.1, 1 - distP / 650);
-        this.audio.playMonsterStep(pan, prox);
+        this.audio.playMonsterStep(monsterPan, prox);
       }
     }
     if (distP < 280) {
@@ -1723,6 +1767,9 @@ export class WhisperHallEngine {
 
   private updateMovingBlockers(dt: number): void {
     const diff = this.getDifficultyProfile();
+    let nearestDist = Infinity;
+    let nearestPan = 0;
+
     for (const mb of this.level.movingBlockers) {
       if (mb.waypoints.length < 2) continue;
 
@@ -1751,6 +1798,11 @@ export class WhisperHallEngine {
       }
 
       const distToPlayer = Math.hypot(this.player.x - mb.x, this.player.y - mb.y);
+      if (distToPlayer < nearestDist) {
+        nearestDist = distToPlayer;
+        nearestPan = Math.max(-0.95, Math.min(0.95, (mb.x - this.player.x) / 360));
+      }
+
       if (distToPlayer < this.player.radius + mb.radius - 3) {
         if (this.player.invulnTimer <= 0) {
           const scaledDamage = Math.round(mb.damage * (diff.damage / 30));
@@ -1764,6 +1816,19 @@ export class WhisperHallEngine {
             this.resolveObstacleCollisions('y');
           }
         }
+      }
+    }
+
+    // Drive proximity audio in Level 2 from nearest corridor stalker
+    if (!this.monster.active) {
+      const prox = nearestDist < 340 ? Math.max(0, 1 - nearestDist / 340) : 0;
+      this.audio.setEnemyProximity(prox, nearestPan, prox > 0.55);
+      if (prox > 0.45) {
+        this.audio.playScaryBreathing({
+          kind: 'stalker_ragged',
+          pan: nearestPan,
+          intensity: prox * 0.75,
+        });
       }
     }
   }

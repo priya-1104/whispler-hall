@@ -8,6 +8,17 @@ export type GameScreenState =
 
 export type WhisperDirection = 'LEFT' | 'RIGHT' | 'FORWARD' | 'BACKWARD';
 
+export interface AudioSettings {
+  muted: boolean;
+  masterVolume: number; // 0..1
+  musicVolume: number; // 0..1
+  sfxVolume: number; // 0..1
+  whispersEnabled: boolean;
+  ambienceEnabled: boolean;
+  musicEnabled: boolean;
+  suddenEventsEnabled: boolean;
+}
+
 export interface Vec2 {
   x: number;
   y: number;

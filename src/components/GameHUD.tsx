@@ -8,6 +8,7 @@ import {
   Gamepad2,
   Pause,
   RotateCcw,
+  SlidersHorizontal,
   SunMedium,
   Volume2,
   VolumeX,
@@ -19,6 +20,7 @@ interface GameHUDProps {
   isMuted: boolean;
   showTouchControls: boolean;
   onToggleMute: () => void;
+  onOpenAudioSettings: () => void;
   onToggleFlashlight: () => void;
   onCycleBrightness: () => void;
   onPause: () => void;
@@ -52,6 +54,7 @@ export function GameHUD({
   isMuted,
   showTouchControls,
   onToggleMute,
+  onOpenAudioSettings,
   onToggleFlashlight,
   onCycleBrightness,
   onPause,
@@ -292,6 +295,16 @@ export function GameHUD({
                 <span className="hidden sm:inline">Sound On</span>
               </>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAudioSettings}
+            title="Audio Settings"
+            aria-label="Audio Settings"
+            className="flex h-10 items-center justify-center px-2.5 text-slate-300 transition-colors hover:bg-slate-800/80 hover:text-white focus-visible:outline-2 focus-visible:outline-sky-400 shrink-0"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
           </button>
 
           <button

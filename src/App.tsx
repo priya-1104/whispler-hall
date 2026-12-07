@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AudioSettingsModal } from './components/AudioSettingsModal';
 import { ElectricityPuzzleModal } from './components/ElectricityPuzzleModal';
 import { GameHUD } from './components/GameHUD';
 import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
-import { HorrorAudioEngine } from './game/audio';
+import { DEFAULT_AUDIO_SETTINGS, HorrorAudioEngine } from './game/audio';
 import { WhisperHallEngine } from './game/engine';
 import type {
+  AudioSettings,
   DifficultyMode,
   GameScreenState,
   HudSnapshot,
@@ -52,7 +54,10 @@ export default function App() {
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
   const [selectedLevel, setSelectedLevel] = useState<number>(1);
   const [difficulty, setDifficulty] = useState<DifficultyMode>('SURVIVAL');
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [audioSettings, setAudioSettings] = useState<AudioSettings>(
+    DEFAULT_AUDIO_SETTINGS
+  );
+  const [showAudioSettings, setShowAudioSettings] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [lastResult, setLastResult] = useState<LevelResult | null>(null);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(true);
@@ -64,6 +69,7 @@ export default function App() {
 
     const audio = new HorrorAudioEngine();
     audioRef.current = audio;
+    setAudioSettings(audio.getSettings());
 
     const engine = new WhisperHallEngine(canvas, audio, {
       onHudUpdate: (snapshot) => setHud(snapshot),
@@ -147,9 +153,42 @@ export default function App() {
   const handleToggleMute = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
-    const nextMuted = audio.toggleMute();
-    setIsMuted(nextMuted);
+    audio.toggleMute();
+    setAudioSettings(audio.getSettings());
   }, []);
+
+  const handleUpdateAudioSettings = useCallback(
+    (partial: Partial<AudioSettings>) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      const next = audio.updateSettings(partial);
+      setAudioSettings(next);
+    },
+    []
+  );
+
+  const handleResetAudioSettings = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const next = audio.resetSettings();
+    setAudioSettings(next);
+  }, []);
+
+  const handleOpenAudioSettings = useCallback(() => {
+    audioRef.current?.init();
+    if (screen === 'PLAYING') {
+      engineRef.current?.clearInputs();
+      engineRef.current?.setPaused(true);
+    }
+    setShowAudioSettings(true);
+  }, [screen]);
+
+  const handleCloseAudioSettings = useCallback(() => {
+    setShowAudioSettings(false);
+    if (screen === 'PLAYING') {
+      engineRef.current?.setPaused(false);
+    }
+  }, [screen]);
 
   const handleInteract = useCallback(() => {
     engineRef.current?.triggerInteract();
@@ -192,6 +231,11 @@ export default function App() {
       }
 
       if (e.code === 'Escape') {
+        if (showAudioSettings) {
+          e.preventDefault();
+          handleCloseAudioSettings();
+          return;
+        }
         if (screen === 'PLAYING') {
           e.preventDefault();
           handlePause();
@@ -208,6 +252,8 @@ export default function App() {
           return;
         }
       }
+
+      if (showAudioSettings) return;
 
       if (e.code === 'KeyR' && (screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER')) {
         e.preventDefault();
@@ -277,7 +323,16 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [screen, handlePause, handleResume, handleRestart, handleToggleMute, handleCancelPuzzle]);
+  }, [
+    screen,
+    showAudioSettings,
+    handlePause,
+    handleResume,
+    handleRestart,
+    handleToggleMute,
+    handleCancelPuzzle,
+    handleCloseAudioSettings,
+  ]);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#050609] select-none">
@@ -302,9 +357,10 @@ export default function App() {
         <>
           <GameHUD
             hud={hud}
-            isMuted={isMuted}
+            isMuted={audioSettings.muted}
             showTouchControls={showTouchControls}
             onToggleMute={handleToggleMute}
+            onOpenAudioSettings={handleOpenAudioSettings}
             onToggleFlashlight={handleToggleFlashlight}
             onCycleBrightness={handleCycleBrightness}
             onPause={handlePause}
@@ -312,7 +368,7 @@ export default function App() {
             onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
             onInteract={handleInteract}
           />
-          {showTouchControls && screen === 'PLAYING' && (
+          {showTouchControls && screen === 'PLAYING' && !showAudioSettings && (
             <MobileControls
               onMoveVector={handleTouchMove}
               onInteract={handleInteract}
@@ -336,7 +392,7 @@ export default function App() {
           screen={screen}
           selectedLevel={selectedLevel}
           difficulty={difficulty}
-          isMuted={isMuted}
+          isMuted={audioSettings.muted}
           lastResult={lastResult}
           onSelectLevel={(lvl) => setSelectedLevel(lvl)}
           onSelectDifficulty={(d) => {
@@ -348,6 +404,17 @@ export default function App() {
           onRestart={handleRestart}
           onMainMenu={handleMainMenu}
           onToggleMute={handleToggleMute}
+          onOpenAudioSettings={handleOpenAudioSettings}
+        />
+      )}
+
+      {/* Audio & Volume Settings Modal */}
+      {showAudioSettings && (
+        <AudioSettingsModal
+          settings={audioSettings}
+          onUpdate={handleUpdateAudioSettings}
+          onReset={handleResetAudioSettings}
+          onClose={handleCloseAudioSettings}
         />
       )}
     </div>

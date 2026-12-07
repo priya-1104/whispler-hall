@@ -6,6 +6,7 @@ import {
   Play,
   RotateCcw,
   Skull,
+  SlidersHorizontal,
   Trophy,
   Volume2,
   VolumeX,
@@ -28,6 +29,7 @@ interface MenuOverlaysProps {
   onRestart: () => void;
   onMainMenu: () => void;
   onToggleMute: () => void;
+  onOpenAudioSettings: () => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -72,6 +74,7 @@ export function MenuOverlays({
   onRestart,
   onMainMenu,
   onToggleMute,
+  onOpenAudioSettings,
 }: MenuOverlaysProps) {
   const [showInstructions, setShowInstructions] = useState(false);
 
@@ -105,6 +108,14 @@ export function MenuOverlays({
             >
               <BookOpen className="h-4 w-4" />
               <span>How to Play</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAudioSettings}
+              className="flex h-10 items-center gap-2 border border-slate-700/80 bg-[#0E121B]/80 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-slate-500 hover:text-white whitespace-nowrap shrink-0"
+            >
+              <SlidersHorizontal className="h-4 w-4 text-sky-400" />
+              <span className="hidden sm:inline">Audio Settings</span>
             </button>
             <button
               type="button"
@@ -381,6 +392,14 @@ export function MenuOverlays({
             >
               <RotateCcw className="h-4 w-4" />
               <span>Restart Level</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenAudioSettings}
+              className="flex h-11 items-center justify-center gap-2 border border-slate-700 bg-[#121722] px-5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+            >
+              <SlidersHorizontal className="h-4 w-4 text-sky-400" />
+              <span>Audio Settings</span>
             </button>
             <button
               type="button"
