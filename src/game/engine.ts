@@ -1,7 +1,9 @@
 import { HorrorAudioEngine } from './audio';
 import { createLevel } from './levels';
 import type {
+  BatteryPickup,
   CorridorDoor,
+  FlashlightBrightness,
   HidingSpot,
   HudSnapshot,
   LevelConfig,
@@ -92,6 +94,8 @@ export class WhisperHallEngine {
     invulnTimer: 0,
     damageFlash: 0,
     flashlightOn: true,
+    flashlightBattery: 100,
+    flashlightBrightness: 'MEDIUM' as FlashlightBrightness,
     isHiding: false,
     hidingSpot: null as HidingSpot | null,
     preHidePos: { x: 100, y: 300 },
@@ -158,8 +162,12 @@ export class WhisperHallEngine {
   private floorPattern: CanvasPattern | null = null;
   private wallPattern: CanvasPattern | null = null;
   private lastFlickerAudioAt = -10;
+  private lastBatteryFlickerAudioAt = -10;
+  private lowBatteryWarned25 = false;
+  private lowBatteryWarned10 = false;
   private cachedBeamPolygon: Vec2[] | null = null;
   private cachedAimAngle = 0;
+  private cachedBeamStrength = 1;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -201,6 +209,8 @@ export class WhisperHallEngine {
     this.player.invulnTimer = 0;
     this.player.damageFlash = 0;
     this.player.flashlightOn = true;
+    this.player.flashlightBattery = 100;
+    this.player.flashlightBrightness = 'MEDIUM';
     this.player.isHiding = false;
     this.player.hidingSpot = null;
     this.player.preHidePos = { ...this.level.playerStart };
@@ -253,7 +263,11 @@ export class WhisperHallEngine {
 
     this.buildEnvironmentTextures(levelId);
     this.lastFlickerAudioAt = -10;
+    this.lastBatteryFlickerAudioAt = -10;
+    this.lowBatteryWarned25 = false;
+    this.lowBatteryWarned10 = false;
     this.cachedBeamPolygon = null;
+    this.cachedBeamStrength = 1;
     this.initParticles();
     this.updateCamera(1);
     this.emitHudSnapshot();
@@ -291,7 +305,45 @@ export class WhisperHallEngine {
 
   public toggleFlashlight(): void {
     if (!this.running || this.paused || this.player.isHiding) return;
+    if (!this.player.flashlightOn && this.player.flashlightBattery <= 0.2) {
+      this.audio.playSwitchClick();
+      this.statusBanner = 'Flashlight battery empty! Find a battery pack to recharge.';
+      this.statusBannerTimer = 2.6;
+      this.emitHudSnapshot();
+      return;
+    }
     this.player.flashlightOn = !this.player.flashlightOn;
+    this.audio.playSwitchClick();
+    this.emitHudSnapshot();
+  }
+
+  public cycleFlashlightBrightness(): void {
+    if (!this.running || this.paused) return;
+    const order: FlashlightBrightness[] = ['LOW', 'MEDIUM', 'HIGH'];
+    const idx = order.indexOf(this.player.flashlightBrightness);
+    const next = order[(idx + 1) % order.length];
+    this.player.flashlightBrightness = next;
+    if (!this.player.flashlightOn && this.player.flashlightBattery > 0.2 && !this.player.isHiding) {
+      this.player.flashlightOn = true;
+    }
+    this.audio.playSwitchClick();
+    this.statusBanner =
+      next === 'LOW'
+        ? 'Flashlight: LOW (Stealth & battery saver)'
+        : next === 'HIGH'
+          ? 'Flashlight: HIGH (Max range, detects clues & enemies)'
+          : 'Flashlight: MEDIUM (Balanced beam)';
+    this.statusBannerTimer = 2.0;
+    this.emitHudSnapshot();
+  }
+
+  public adjustFlashlightBrightness(delta: number): void {
+    if (!this.running || this.paused || delta === 0) return;
+    const order: FlashlightBrightness[] = ['LOW', 'MEDIUM', 'HIGH'];
+    const idx = order.indexOf(this.player.flashlightBrightness);
+    const nextIdx = Math.max(0, Math.min(order.length - 1, idx + (delta > 0 ? 1 : -1)));
+    if (nextIdx === idx) return;
+    this.player.flashlightBrightness = order[nextIdx];
     this.audio.playSwitchClick();
     this.emitHudSnapshot();
   }
@@ -385,7 +437,7 @@ export class WhisperHallEngine {
       this.player.x = this.player.preHidePos.x;
       this.player.y = this.player.preHidePos.y;
       this.player.hidingSpot = null;
-      this.player.flashlightOn = true;
+      this.player.flashlightOn = this.player.flashlightBattery > 0.2;
       this.audio.playDoorCreak(false);
       this.statusBanner = 'Stepped out of hiding.';
       this.statusBannerTimer = 2.0;
@@ -393,10 +445,16 @@ export class WhisperHallEngine {
       return;
     }
 
-    // 2. Collect nearby access card (if pressed E)
+    // 2. Collect nearby access card or battery pack (if pressed E)
     const nearbyCard = this.getNearbyAccessCard();
     if (nearbyCard) {
       this.collectAccessCard(nearbyCard);
+      return;
+    }
+
+    const nearbyBattery = this.getNearbyBatteryPickup();
+    if (nearbyBattery) {
+      this.collectBatteryPickup(nearbyBattery, true);
       return;
     }
 
@@ -763,8 +821,10 @@ export class WhisperHallEngine {
       }
     }
 
+    this.updateFlashlightBattery(dt);
     this.updatePlayer(dt);
     this.updateAccessCards();
+    this.updateBatteryPickups();
     this.updateSwingingDoors(dt);
     this.updateHospitalEvents(dt);
     this.updateMovingBlockers(dt);
@@ -777,6 +837,126 @@ export class WhisperHallEngine {
     this.hudSyncTimer += dt;
     if (this.hudSyncTimer >= 0.08) {
       this.hudSyncTimer = 0;
+      this.emitHudSnapshot();
+    }
+  }
+
+  private getFlashlightProfile(): {
+    range: number;
+    spread: number;
+    innerSpread: number;
+    drainPerSec: number;
+    alphaScale: number;
+    detectRange: number;
+    tintRgb: string;
+  } {
+    switch (this.player.flashlightBrightness) {
+      case 'LOW':
+        return {
+          range: 245,
+          spread: 0.38,
+          innerSpread: 0.16,
+          drainPerSec: 0.75,
+          alphaScale: 0.65,
+          detectRange: 205,
+          tintRgb: '253, 230, 138',
+        };
+      case 'HIGH':
+        return {
+          range: 485,
+          spread: 0.56,
+          innerSpread: 0.25,
+          drainPerSec: 3.1,
+          alphaScale: 1.0,
+          detectRange: 405,
+          tintRgb: '241, 245, 249',
+        };
+      case 'MEDIUM':
+      default:
+        return {
+          range: 370,
+          spread: 0.49,
+          innerSpread: 0.21,
+          drainPerSec: 1.65,
+          alphaScale: 0.94,
+          detectRange: 315,
+          tintRgb: '219, 234, 254',
+        };
+    }
+  }
+
+  private evaluateFlashlightBeam(): {
+    active: boolean;
+    strength: number;
+    sputtering: boolean;
+  } {
+    if (
+      !this.player.flashlightOn ||
+      this.player.isHiding ||
+      this.player.flashlightBattery <= 0.1
+    ) {
+      return { active: false, strength: 0, sputtering: false };
+    }
+
+    const battery = this.player.flashlightBattery;
+    const profile = this.getFlashlightProfile();
+    let strength = profile.alphaScale;
+    let sputtering = false;
+
+    if (battery <= 25) {
+      const lowFactor = 0.55 + 0.45 * (battery / 25);
+      strength *= lowFactor;
+
+      const w1 = Math.sin(this.elapsedTime * 31.4) * Math.sin(this.elapsedTime * 11.7);
+      const w2 = Math.sin(this.elapsedTime * 47.2 + 1.1);
+      if (battery <= 10) {
+        if (w1 > 0.22 || w2 > 0.82) {
+          strength *= 0.14;
+          sputtering = true;
+        } else if (w1 < -0.35) {
+          strength *= 0.45;
+          sputtering = true;
+        }
+      } else if (w1 > 0.55) {
+        strength *= 0.3;
+        sputtering = true;
+      }
+    }
+
+    return { active: true, strength: Math.max(0.08, strength), sputtering };
+  }
+
+  private updateFlashlightBattery(dt: number): void {
+    if (!this.player.flashlightOn || this.player.isHiding) return;
+    if (this.player.flashlightBattery <= 0) return;
+
+    const profile = this.getFlashlightProfile();
+    this.player.flashlightBattery = Math.max(
+      0,
+      this.player.flashlightBattery - profile.drainPerSec * dt
+    );
+
+    if (this.player.flashlightBattery <= 25 && !this.lowBatteryWarned25) {
+      this.lowBatteryWarned25 = true;
+      this.audio.playLowBatteryWarning();
+      this.statusBanner =
+        'Low Battery (25%) — Lower brightness (B) or find a battery pack!';
+      this.statusBannerTimer = 3.2;
+    }
+
+    if (this.player.flashlightBattery <= 10 && !this.lowBatteryWarned10) {
+      this.lowBatteryWarned10 = true;
+      this.audio.playLowBatteryWarning();
+      this.statusBanner = 'Critical Battery (<10%) — Flashlight is failing!';
+      this.statusBannerTimer = 3.2;
+    }
+
+    if (this.player.flashlightBattery <= 0) {
+      this.player.flashlightOn = false;
+      this.audio.playSwitchClick();
+      this.statusBanner =
+        'Flashlight battery depleted! Find a battery pack to recharge.';
+      this.statusBannerTimer = 3.6;
       this.emitHudSnapshot();
     }
   }
@@ -947,6 +1127,46 @@ export class WhisperHallEngine {
     this.emitHudSnapshot();
   }
 
+  private updateBatteryPickups(): void {
+    if (!this.level.batteryPickups || this.player.isHiding) return;
+    if (this.player.flashlightBattery >= 96) return;
+    for (const bat of this.level.batteryPickups) {
+      if (bat.collected) continue;
+      if (Math.hypot(this.player.x - bat.x, this.player.y - bat.y) < 32) {
+        this.collectBatteryPickup(bat, false);
+      }
+    }
+  }
+
+  private collectBatteryPickup(bat: BatteryPickup, explicitPress: boolean): void {
+    if (bat.collected) return;
+    if (this.player.flashlightBattery >= 99.5) {
+      if (explicitPress) {
+        this.statusBanner = 'Flashlight battery is already at 100%.';
+        this.statusBannerTimer = 2.0;
+        this.emitHudSnapshot();
+      }
+      return;
+    }
+
+    bat.collected = true;
+    this.player.flashlightBattery = Math.min(
+      100,
+      this.player.flashlightBattery + bat.chargeAmount
+    );
+    if (this.player.flashlightBattery > 25) this.lowBatteryWarned25 = false;
+    if (this.player.flashlightBattery > 10) this.lowBatteryWarned10 = false;
+    if (!this.player.flashlightOn && !this.player.isHiding) {
+      this.player.flashlightOn = true;
+    }
+    this.audio.playBatteryPickup();
+    this.statusBanner = `Recharged: ${bat.label} — Battery ${Math.round(
+      this.player.flashlightBattery
+    )}%`;
+    this.statusBannerTimer = 3.0;
+    this.emitHudSnapshot();
+  }
+
   private updateSwingingDoors(dt: number): void {
     for (const door of this.level.doors) {
       if (!door.isSwinging) continue;
@@ -1038,7 +1258,9 @@ export class WhisperHallEngine {
       this.hasLineOfSight(m.x, m.y, this.player.x, this.player.y);
 
     if (hasLOS) {
-      const detectDist = this.player.flashlightOn ? 320 : 145;
+      const detectDist = this.player.flashlightOn
+        ? this.getFlashlightProfile().detectRange
+        : 145;
       if (distP <= detectDist) {
         if (m.state !== 'CHASE') {
           m.state = 'CHASE';
@@ -1247,18 +1469,20 @@ export class WhisperHallEngine {
         s.x += s.driftVx * dt;
         s.y += s.driftVy * dt;
 
-        const angleToShadow = Math.atan2(s.y - this.player.y, s.x - this.player.x);
-        let rel = angleToShadow - this.player.angle;
-        while (rel > Math.PI) rel -= Math.PI * 2;
-        while (rel < -Math.PI) rel += Math.PI * 2;
-        const dist = Math.hypot(s.x - this.player.x, s.y - this.player.y);
-
-        if (this.player.flashlightOn && Math.abs(rel) < 0.35 && dist < 290) {
-          s.alpha -= dt * 1.8;
+        const beamHit = this.isPointInFlashlightBeam(s.x, s.y, 12);
+        if (beamHit > 0.1) {
+          const burnRate =
+            this.player.flashlightBrightness === 'HIGH'
+              ? 3.1
+              : this.player.flashlightBrightness === 'MEDIUM'
+                ? 1.9
+                : 1.05;
+          s.alpha -= dt * burnRate * beamHit;
         } else {
           s.alpha = Math.min(0.65, s.alpha + dt * 0.45);
         }
 
+        const dist = Math.hypot(s.x - this.player.x, s.y - this.player.y);
         if (s.alpha <= 0 || dist < 70) {
           s.active = false;
           s.alpha = 0;
@@ -1527,6 +1751,17 @@ export class WhisperHallEngine {
     return null;
   }
 
+  private getNearbyBatteryPickup(): BatteryPickup | null {
+    if (!this.level.batteryPickups) return null;
+    for (const b of this.level.batteryPickups) {
+      if (b.collected) continue;
+      if (Math.hypot(this.player.x - b.x, this.player.y - b.y) < 56) {
+        return b;
+      }
+    }
+    return null;
+  }
+
   private getNearbyPowerPanel() {
     const p = this.level.powerPanel;
     if (!p) return null;
@@ -1567,12 +1802,15 @@ export class WhisperHallEngine {
       interactPrompt = `Press E to exit ${this.player.hidingSpot.label}`;
     } else {
       const card = this.getNearbyAccessCard();
+      const battery = this.getNearbyBatteryPickup();
       const panel = this.getNearbyPowerPanel();
       const spot = this.getNearbyHidingSpot();
       const door = this.getNearbyDoor();
 
       if (card) {
         interactPrompt = `Press E to take ${card.label}`;
+      } else if (battery) {
+        interactPrompt = `Press E to take ${battery.label}`;
       } else if (panel && !panel.solved) {
         interactPrompt = `Press E to open ${panel.label}`;
       } else if (spot) {
@@ -1605,6 +1843,10 @@ export class WhisperHallEngine {
       powerRestored: Boolean(this.level.powerPanel?.solved),
       isHiding: this.player.isHiding,
       flashlightOn: this.player.flashlightOn,
+      flashlightBattery: Math.round(this.player.flashlightBattery),
+      flashlightLowBattery:
+        this.player.flashlightBattery > 0 && this.player.flashlightBattery <= 25,
+      flashlightBrightness: this.player.flashlightBrightness,
       monsterState: this.monster.active ? this.monster.state : null,
       jumpScareAlpha: this.jumpScareAlpha,
     });
@@ -1640,6 +1882,7 @@ export class WhisperHallEngine {
     this.renderHidingSpots(ctx);
     this.renderPowerPanel(ctx);
     this.renderAccessCards(ctx);
+    this.renderBatteryPickups(ctx);
     this.renderObstacles(ctx);
     this.renderDoors(ctx);
     this.renderWindows(ctx);
@@ -1659,6 +1902,7 @@ export class WhisperHallEngine {
     ctx.save();
     ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
     this.renderLitDustSparkles(ctx);
+    this.renderBeamDetectedHighlights(ctx);
     this.renderWhisperRipples(ctx);
     ctx.restore();
 
@@ -1712,6 +1956,17 @@ export class WhisperHallEngine {
       grad.addColorStop(1, `rgba(220, 38, 38, ${0.52 * this.player.damageFlash})`);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
+    } else if (
+      this.player.flashlightOn &&
+      this.player.flashlightBattery > 0 &&
+      this.player.flashlightBattery <= 25
+    ) {
+      const warnPulse = 0.5 + 0.5 * Math.sin(this.elapsedTime * 5.2);
+      const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.34, w / 2, h / 2, w * 0.72);
+      grad.addColorStop(0, 'rgba(245, 158, 11, 0)');
+      grad.addColorStop(1, `rgba(217, 119, 6, ${0.14 * warnPulse})`);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
     }
   }
 
@@ -1754,12 +2009,55 @@ export class WhisperHallEngine {
     ctx.restore();
   }
 
+  private isPointInFlashlightBeam(
+    px: number,
+    py: number,
+    extraMargin = 0
+  ): number {
+    const beam = this.evaluateFlashlightBeam();
+    if (!beam.active) return 0;
+
+    const profile = this.getFlashlightProfile();
+    const maxDist = profile.range + extraMargin;
+    const dx = px - this.player.x;
+    const dy = py - this.player.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > maxDist) return 0;
+
+    let rel = Math.atan2(dy, dx) - this.cachedAimAngle;
+    while (rel > Math.PI) rel -= Math.PI * 2;
+    while (rel < -Math.PI) rel += Math.PI * 2;
+
+    const maxSpread = profile.spread + 0.04;
+    if (Math.abs(rel) > maxSpread) return 0;
+    if (!this.hasLineOfSight(this.player.x, this.player.y, px, py)) return 0;
+
+    const distFactor = Math.max(0, 1 - dist / maxDist);
+    const angleFactor = Math.max(0, 1 - Math.abs(rel) / maxSpread);
+    return Math.min(1, (0.35 + 0.65 * distFactor) * (0.4 + 0.6 * angleFactor) * beam.strength);
+  }
+
   private renderBloodStainsAndClues(ctx: CanvasRenderingContext2D): void {
     if (!this.level.bloodStains) return;
     for (const bs of this.level.bloodStains) {
       ctx.save();
       ctx.translate(bs.x, bs.y);
       ctx.rotate(bs.angle);
+      if (bs.hiddenUntilLit) {
+        // Hidden UV marking: nearly invisible until illuminated by the flashlight cone
+        const lit = this.isPointInFlashlightBeam(bs.x, bs.y, 18);
+        const smudgeAlpha = 0.07 + lit * 0.45;
+        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, Math.max(bs.rx, bs.ry));
+        grad.addColorStop(0, `rgba(14, 116, 144, ${smudgeAlpha})`);
+        grad.addColorStop(1, 'rgba(14, 116, 144, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, bs.rx, bs.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        continue;
+      }
+
       const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, Math.max(bs.rx, bs.ry));
       grad.addColorStop(0, 'rgba(127, 29, 29, 0.55)');
       grad.addColorStop(1, 'rgba(69, 10, 10, 0)');
@@ -1860,6 +2158,39 @@ export class WhisperHallEngine {
       ctx.fillRect(-10, -7, 20, 14);
       ctx.fillStyle = '#070b12';
       ctx.fillRect(-7, -3, 14, 3);
+      ctx.restore();
+    }
+  }
+
+  private renderBatteryPickups(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.batteryPickups) return;
+    const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * 3.8);
+    for (const bat of this.level.batteryPickups) {
+      if (bat.collected) continue;
+      ctx.save();
+      ctx.translate(bat.x, bat.y);
+
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 26);
+      glow.addColorStop(0, `rgba(52, 211, 153, ${0.42 * pulse})`);
+      glow.addColorStop(1, 'rgba(52, 211, 153, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 26, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Battery cell body
+      ctx.fillStyle = '#0f291e';
+      ctx.fillRect(-7, -9, 14, 18);
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(-7, -9, 14, 18);
+
+      // Positive terminal cap & green charge bar
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(-3, -12, 6, 3);
+      ctx.fillStyle = '#34d399';
+      ctx.fillRect(-4, -3, 8, 9);
+
       ctx.restore();
     }
   }
@@ -2330,7 +2661,14 @@ export class WhisperHallEngine {
 
     ctx.fillStyle = '#cbd5e1';
     ctx.fillRect(8, 3, 12, 5);
-    ctx.fillStyle = p.flashlightOn ? '#fef08a' : '#475569';
+    const beamState = this.evaluateFlashlightBeam();
+    ctx.fillStyle = !beamState.active
+      ? '#475569'
+      : this.player.flashlightBattery <= 25
+        ? '#f59e0b'
+        : this.player.flashlightBrightness === 'HIGH'
+          ? '#f8fafc'
+          : '#fef08a';
     ctx.fillRect(19, 3.5, 3, 4);
 
     ctx.fillStyle = '#cbd5e1';
@@ -2515,16 +2853,17 @@ export class WhisperHallEngine {
   }
 
   private renderLitDustSparkles(ctx: CanvasRenderingContext2D): void {
+    const beamState = this.evaluateFlashlightBeam();
     if (
-      !this.player.flashlightOn ||
-      this.player.isHiding ||
+      !beamState.active ||
       !this.cachedBeamPolygon ||
       this.cachedBeamPolygon.length < 3
     ) {
       return;
     }
-    const coneSpread = 0.46;
-    const coneMax = 350;
+    const profile = this.getFlashlightProfile();
+    const coneSpread = profile.spread;
+    const coneMax = profile.range;
     const poly = this.cachedBeamPolygon;
 
     ctx.save();
@@ -2549,12 +2888,111 @@ export class WhisperHallEngine {
 
       const beamFactor = (1 - dist / coneMax) * (1 - Math.abs(rel) / coneSpread);
       const shimmer = 0.55 + 0.45 * Math.sin(this.elapsedTime * 3.1 + d.x * 0.1);
-      ctx.fillStyle = `rgba(224, 242, 254, ${Math.min(0.65, beamFactor * shimmer * 0.72)})`;
+      ctx.fillStyle = `rgba(${profile.tintRgb}, ${Math.min(
+        0.72,
+        beamFactor * shimmer * 0.78 * beamState.strength
+      )})`;
       ctx.beginPath();
       ctx.arc(d.x, d.y, d.size * 0.9, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
+  }
+
+  private renderBeamDetectedHighlights(ctx: CanvasRenderingContext2D): void {
+    const beamState = this.evaluateFlashlightBeam();
+    if (!beamState.active) return;
+
+    // 1. Reveal hidden UV clues illuminated inside the flashlight cone
+    if (this.level.bloodStains) {
+      for (const bs of this.level.bloodStains) {
+        if (!bs.hiddenUntilLit || !bs.clueText) continue;
+        const lit = this.isPointInFlashlightBeam(bs.x, bs.y, 18);
+        if (lit <= 0.08) continue;
+
+        ctx.save();
+        ctx.translate(bs.x, bs.y);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${0.42 * lit})`;
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, bs.rx + 4, bs.ry + 4, bs.angle, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = `rgba(125, 211, 252, ${Math.min(0.95, 0.45 + 0.65 * lit)})`;
+        ctx.textAlign = 'center';
+        ctx.fillText(bs.clueText, 0, bs.ry + 16);
+        ctx.restore();
+      }
+    }
+
+    // 2. Highlight enemies / blockers / shadows spotted inside the flashlight beam
+    const pulse = 0.6 + 0.4 * Math.sin(this.elapsedTime * 6.5);
+
+    if (this.monster.active) {
+      const m = this.monster;
+      const lit = this.isPointInFlashlightBeam(m.x, m.y, 35);
+      if (lit > 0.08) {
+        ctx.save();
+        ctx.translate(m.x, m.y);
+        ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(0.85, 0.35 + lit * 0.65) * pulse})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(0, 0, m.radius + 10, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.rotate(m.angle);
+        ctx.fillStyle = '#fef2f2';
+        ctx.beginPath();
+        ctx.arc(10, -5, 3.2, 0, Math.PI * 2);
+        ctx.arc(10, 5, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    for (const mb of this.level.movingBlockers) {
+      const lit = this.isPointInFlashlightBeam(mb.x, mb.y, 28);
+      if (lit <= 0.08) continue;
+      ctx.save();
+      ctx.translate(mb.x, mb.y);
+      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(0.8, 0.3 + lit * 0.55) * pulse})`;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, mb.radius + 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const s of this.level.shadows) {
+      if (!s.active || s.alpha <= 0.04) continue;
+      const lit = this.isPointInFlashlightBeam(s.x, s.y, 24);
+      if (lit <= 0.08) continue;
+      ctx.save();
+      ctx.translate(s.x, s.y);
+      ctx.strokeStyle = `rgba(125, 211, 252, ${Math.min(0.65, lit * 0.6)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 20, 34, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Reveal hairline mimic glyphs on cursed decoy doors when swept by beam
+    for (const d of this.level.doors) {
+      if (!d.emitsFalseWhisper || d.isSwinging) continue;
+      const cx = d.x + d.w / 2;
+      const cy = d.y + d.h / 2;
+      const lit = this.isPointInFlashlightBeam(cx, cy, 22);
+      if (lit <= 0.14) continue;
+      ctx.save();
+      ctx.strokeStyle = `rgba(248, 113, 113, ${Math.min(0.75, lit * 0.7)})`;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(d.x - 3, d.y - 3, d.w + 6, d.h + 6);
+      ctx.restore();
+    }
   }
 
   private renderLightingLayer(shakeX: number, shakeY: number): void {
@@ -2588,17 +3026,29 @@ export class WhisperHallEngine {
     lCtx.arc(this.player.x, this.player.y, haloRadius, 0, Math.PI * 2);
     lCtx.fill();
 
-    // Raycasted realistic flashlight beam with obstacle shadows
+    // Raycasted realistic flashlight beam with obstacle shadows, brightness & low-battery flicker
     this.cachedBeamPolygon = null;
-    if (this.player.flashlightOn && !this.player.isHiding) {
+    const beamState = this.evaluateFlashlightBeam();
+    this.cachedBeamStrength = beamState.strength;
+    const profile = this.getFlashlightProfile();
+
+    if (beamState.active) {
+      if (
+        beamState.sputtering &&
+        this.elapsedTime - this.lastBatteryFlickerAudioAt > 2.6
+      ) {
+        this.lastBatteryFlickerAudioAt = this.elapsedTime;
+        this.audio.playLightFlicker();
+      }
+
       const sway =
         Math.sin(this.player.stridePhase * 0.5) * 0.016 +
         Math.sin(this.elapsedTime * 1.9) * 0.006;
       const aimAngle = this.player.angle + sway;
       this.cachedAimAngle = aimAngle;
 
-      const coneLength = 370;
-      const coneSpread = 0.49;
+      const coneLength = profile.range;
+      const coneSpread = profile.spread;
       const poly = this.computeFlashlightPolygon(
         this.player.x,
         this.player.y,
@@ -2626,8 +3076,8 @@ export class WhisperHallEngine {
         this.player.y,
         coneLength
       );
-      outerGrad.addColorStop(0, 'rgba(255, 255, 255, 0.94)');
-      outerGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.56)');
+      outerGrad.addColorStop(0, `rgba(255, 255, 255, ${0.94 * beamState.strength})`);
+      outerGrad.addColorStop(0.55, `rgba(255, 255, 255, ${0.56 * beamState.strength})`);
       outerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       lCtx.fillStyle = outerGrad;
       lCtx.fillRect(
@@ -2646,8 +3096,8 @@ export class WhisperHallEngine {
         this.player.y,
         coneLength + 20
       );
-      innerGrad.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-      innerGrad.addColorStop(0.65, 'rgba(255, 255, 255, 0.52)');
+      innerGrad.addColorStop(0, `rgba(255, 255, 255, ${0.88 * beamState.strength})`);
+      innerGrad.addColorStop(0.65, `rgba(255, 255, 255, ${0.54 * beamState.strength})`);
       innerGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
       lCtx.fillStyle = innerGrad;
       lCtx.beginPath();
@@ -2656,8 +3106,8 @@ export class WhisperHallEngine {
         this.player.x,
         this.player.y,
         coneLength + 20,
-        aimAngle - 0.21,
-        aimAngle + 0.21
+        aimAngle - profile.innerSpread,
+        aimAngle + profile.innerSpread
       );
       lCtx.closePath();
       lCtx.fill();
@@ -2720,8 +3170,9 @@ export class WhisperHallEngine {
     this.ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
 
     // Volumetric flashlight tint clipped to shadow polygon
-    if (this.cachedBeamPolygon && this.cachedBeamPolygon.length > 2) {
+    if (this.cachedBeamPolygon && this.cachedBeamPolygon.length > 2 && beamState.active) {
       const poly = this.cachedBeamPolygon;
+      const rSpan = profile.range;
       this.ctx.save();
       this.ctx.beginPath();
       this.ctx.moveTo(poly[0].x, poly[0].y);
@@ -2737,17 +3188,17 @@ export class WhisperHallEngine {
         8,
         this.player.x,
         this.player.y,
-        365
+        rSpan
       );
-      beamTint.addColorStop(0, 'rgba(241, 245, 249, 0.14)');
-      beamTint.addColorStop(0.45, 'rgba(219, 234, 254, 0.06)');
-      beamTint.addColorStop(1, 'rgba(186, 230, 253, 0)');
+      beamTint.addColorStop(0, `rgba(${profile.tintRgb}, ${0.16 * this.cachedBeamStrength})`);
+      beamTint.addColorStop(0.48, `rgba(${profile.tintRgb}, ${0.07 * this.cachedBeamStrength})`);
+      beamTint.addColorStop(1, `rgba(${profile.tintRgb}, 0)`);
       this.ctx.fillStyle = beamTint;
       this.ctx.fillRect(
-        this.player.x - 375,
-        this.player.y - 375,
-        750,
-        750
+        this.player.x - rSpan - 10,
+        this.player.y - rSpan - 10,
+        (rSpan + 10) * 2,
+        (rSpan + 10) * 2
       );
       this.ctx.restore();
     }

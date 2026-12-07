@@ -191,7 +191,7 @@ export function MenuOverlays({
 
         {/* Quiet Footer */}
         <footer className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/60 px-6 py-3 text-xs text-slate-500 sm:px-10">
-          <span>Controls: WASD / Arrows · E Interact/Hide · F Flashlight · M Mute · R Restart · ESC Pause</span>
+          <span>Controls: WASD / Arrows · E Interact/Hide · F Light · B/Wheel Brightness · M Mute · R Restart · ESC Pause</span>
           <span>Best experienced with stereo headphones</span>
         </footer>
 
@@ -255,8 +255,8 @@ export function MenuOverlays({
                       <span className="ml-2">Move</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
-                      <span className="font-mono-tabular text-sky-300">F / Mouse</span>
-                      <span className="ml-2">Flashlight</span>
+                      <span className="font-mono-tabular text-sky-300">F / B / Wheel</span>
+                      <span className="ml-2">Light & Brightness</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">E</span>

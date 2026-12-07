@@ -112,6 +112,17 @@ export interface PowerPanel extends Rect {
   solved: boolean;
 }
 
+export type FlashlightBrightness = 'LOW' | 'MEDIUM' | 'HIGH';
+
+export interface BatteryPickup {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  chargeAmount: number;
+  collected: boolean;
+}
+
 export interface BloodStain {
   x: number;
   y: number;
@@ -119,6 +130,7 @@ export interface BloodStain {
   ry: number;
   angle: number;
   clueText?: string;
+  hiddenUntilLit?: boolean;
 }
 
 export interface RoomLabel {
@@ -162,8 +174,9 @@ export interface LevelConfig {
     radius: number;
     text: string;
   }>;
-  // Level 3 Hospital extensions
+  // Level 3 Hospital extensions & flashlight pickups
   accessCards?: AccessCardItem[];
+  batteryPickups?: BatteryPickup[];
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
   bloodStains?: BloodStain[];
@@ -191,12 +204,15 @@ export interface HudSnapshot {
   statusBanner: string | null;
   trueWhispersFollowed: number;
   damageFlash: number;
-  // Level 3 telemetry
+  // Level 3 & Flashlight telemetry
   cardsCollected: number;
   totalCards: number;
   powerRestored: boolean;
   isHiding: boolean;
   flashlightOn: boolean;
+  flashlightBattery: number;
+  flashlightLowBattery: boolean;
+  flashlightBrightness: FlashlightBrightness;
   monsterState: MonsterAlertState | null;
   jumpScareAlpha: number;
 }

@@ -3,10 +3,12 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  BatteryCharging,
   Flashlight,
   Gamepad2,
   Pause,
   RotateCcw,
+  SunMedium,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -18,6 +20,7 @@ interface GameHUDProps {
   showTouchControls: boolean;
   onToggleMute: () => void;
   onToggleFlashlight: () => void;
+  onCycleBrightness: () => void;
   onPause: () => void;
   onRestart: () => void;
   onToggleTouchControls: () => void;
@@ -50,14 +53,24 @@ export function GameHUD({
   showTouchControls,
   onToggleMute,
   onToggleFlashlight,
+  onCycleBrightness,
   onPause,
   onRestart,
   onToggleTouchControls,
   onInteract,
 }: GameHUDProps) {
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
+  const batteryPct = Math.max(0, Math.min(100, hud.flashlightBattery));
   const lowHealth = hud.health <= 35;
+  const criticalBattery = batteryPct <= 10;
+  const lowBattery = batteryPct <= 25;
   const lowTime = hud.timeRemaining !== null && hud.timeRemaining <= 15;
+  const brightnessShort =
+    hud.flashlightBrightness === 'LOW'
+      ? 'LOW'
+      : hud.flashlightBrightness === 'HIGH'
+        ? 'HIGH'
+        : 'MED';
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
@@ -86,6 +99,46 @@ export function GameHUD({
                   }`}
                 >
                   HP {hud.health}/{hud.maxHealth}
+                </span>
+              </div>
+
+              <span aria-hidden="true" className="text-slate-600">
+                ·
+              </span>
+
+              {/* Flashlight Battery % + Low-Battery Warning */}
+              <div className="flex items-center gap-1.5" title="Flashlight Battery">
+                <BatteryCharging
+                  className={`h-3.5 w-3.5 ${
+                    criticalBattery
+                      ? 'text-red-400 animate-pulse'
+                      : lowBattery
+                        ? 'text-amber-400'
+                        : 'text-emerald-400'
+                  }`}
+                />
+                <div className="h-2 w-14 overflow-hidden bg-slate-800">
+                  <div
+                    className={`h-full transition-all duration-200 ${
+                      criticalBattery
+                        ? 'bg-red-500'
+                        : lowBattery
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-400'
+                    }`}
+                    style={{ width: `${batteryPct}%` }}
+                  />
+                </div>
+                <span
+                  className={`font-mono-tabular text-xs font-semibold ${
+                    criticalBattery
+                      ? 'text-red-400 animate-pulse'
+                      : lowBattery
+                        ? 'text-amber-300'
+                        : 'text-slate-200'
+                  }`}
+                >
+                  {batteryPct}%
                 </span>
               </div>
 
@@ -220,12 +273,33 @@ export function GameHUD({
             title="Toggle Flashlight (F)"
             aria-label="Toggle Flashlight"
             className={`flex h-10 items-center gap-1.5 px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 whitespace-nowrap shrink-0 ${
-              hud.flashlightOn
-                ? 'text-amber-300 hover:bg-slate-800/80'
-                : 'text-slate-500 hover:bg-slate-800/80 hover:text-slate-200'
+              batteryPct <= 0
+                ? 'text-red-400/70 hover:bg-slate-800/80'
+                : hud.flashlightOn
+                  ? lowBattery
+                    ? 'text-amber-300 animate-pulse hover:bg-slate-800/80'
+                    : 'text-amber-300 hover:bg-slate-800/80'
+                  : 'text-slate-500 hover:bg-slate-800/80 hover:text-slate-200'
             }`}
           >
             <Flashlight className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onCycleBrightness}
+            title="Cycle Beam Brightness (B or Mouse Wheel)"
+            aria-label="Cycle Flashlight Brightness"
+            className={`flex h-10 items-center gap-1 px-2.5 font-mono-tabular text-[11px] font-semibold transition-colors hover:bg-slate-800/80 focus-visible:outline-2 focus-visible:outline-sky-400 whitespace-nowrap shrink-0 ${
+              hud.flashlightBrightness === 'HIGH'
+                ? 'text-sky-300'
+                : hud.flashlightBrightness === 'LOW'
+                  ? 'text-amber-200/80'
+                  : 'text-slate-200'
+            }`}
+          >
+            <SunMedium className="h-3.5 w-3.5" />
+            <span>{brightnessShort}</span>
           </button>
 
           <button

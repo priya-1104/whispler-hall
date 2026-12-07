@@ -30,6 +30,9 @@ const INITIAL_HUD: HudSnapshot = {
   powerRestored: false,
   isHiding: false,
   flashlightOn: true,
+  flashlightBattery: 100,
+  flashlightLowBattery: false,
+  flashlightBrightness: 'MEDIUM',
   monsterState: null,
   jumpScareAlpha: 0,
 };
@@ -145,6 +148,10 @@ export default function App() {
     engineRef.current?.toggleFlashlight();
   }, []);
 
+  const handleCycleBrightness = useCallback(() => {
+    engineRef.current?.cycleFlashlightBrightness();
+  }, []);
+
   const handleSolvePuzzle = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -205,6 +212,24 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyB' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.cycleFlashlightBrightness();
+        return;
+      }
+
+      if (e.code === 'BracketLeft' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.adjustFlashlightBrightness(-1);
+        return;
+      }
+
+      if (e.code === 'BracketRight' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.adjustFlashlightBrightness(1);
+        return;
+      }
+
       if (
         e.code === 'ArrowUp' ||
         e.code === 'ArrowDown' ||
@@ -253,6 +278,11 @@ export default function App() {
             engineRef.current?.setMouseScreenPosition(e.clientX, e.clientY);
           }
         }}
+        onWheel={(e) => {
+          if (screen === 'PLAYING') {
+            engineRef.current?.adjustFlashlightBrightness(e.deltaY < 0 ? 1 : -1);
+          }
+        }}
         className="block h-full w-full cursor-crosshair"
       />
 
@@ -265,6 +295,7 @@ export default function App() {
             showTouchControls={showTouchControls}
             onToggleMute={handleToggleMute}
             onToggleFlashlight={handleToggleFlashlight}
+            onCycleBrightness={handleCycleBrightness}
             onPause={handlePause}
             onRestart={handleRestart}
             onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
