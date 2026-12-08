@@ -18,6 +18,7 @@ import { WhisperHallEngine } from './game/engine';
 import type {
   AudioSettings,
   DifficultyMode,
+  ElectricalGridState,
   EndingId,
   GameScreenState,
   HudSnapshot,
@@ -59,6 +60,7 @@ const INITIAL_HUD: HudSnapshot = {
   totalCards: 0,
   hasMasterKey: false,
   powerRestored: false,
+  electricalGrid: null,
   isHiding: false,
   flashlightOn: true,
   flashlightBattery: 100,
@@ -340,7 +342,10 @@ export default function App() {
   }, []);
 
   const handleSolvePuzzle = useCallback(
-    (stationId: string, extra?: { terminalAction?: string }) => {
+    (
+      stationId: string,
+      extra?: { terminalAction?: string; electricalGrid?: ElectricalGridState }
+    ) => {
       const engine = engineRef.current;
       if (!engine) return;
       setActivePuzzle(null);
@@ -561,6 +566,9 @@ export default function App() {
           context={activePuzzle.context}
           difficulty={difficulty}
           onSolve={handleSolvePuzzle}
+          onUpdatePowerGrid={(grid, isFault) => {
+            engineRef.current?.updateElectricalGrid(grid, isFault);
+          }}
           onCancel={handleCancelPuzzle}
           onBeep={(isError) => audioRef.current?.playPuzzleKeyBeep(isError)}
           onSolvedAudio={() => audioRef.current?.playPuzzleSolved()}

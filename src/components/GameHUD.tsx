@@ -15,7 +15,12 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { formatDifficultyLabel } from '../game/endings';
-import type { HudSnapshot, WhisperDirection } from '../game/types';
+import type {
+  HospitalWingId,
+  HudSnapshot,
+  WhisperDirection,
+  WingPowerStatus,
+} from '../game/types';
 
 interface GameHUDProps {
   hud: HudSnapshot;
@@ -30,6 +35,26 @@ interface GameHUDProps {
   onToggleTouchControls: () => void;
   onInteract: () => void;
   onDropDecoy: () => void;
+}
+
+const WING_HUD_ORDER: Array<{ id: HospitalWingId; short: string; label: string }> = [
+  { id: 'NORTH_WARDS', short: 'N', label: 'North Wards' },
+  { id: 'OPERATING_THEATRE', short: 'T', label: 'Surgical Theatre' },
+  { id: 'SOUTH_ICU', short: 'S', label: 'South Wing' },
+  { id: 'CENTRAL_EXIT', short: 'E', label: 'Central & Exit' },
+];
+
+function wingStatusText(status: WingPowerStatus): string {
+  switch (status) {
+    case 'ACTIVE':
+      return '220V Active';
+    case 'BACKUP':
+      return '110V Backup';
+    case 'TRIPPED':
+      return 'Tripped Fault';
+    default:
+      return 'Offline';
+  }
 }
 
 function formatTime(seconds: number): string {
@@ -86,6 +111,31 @@ export function GameHUD({
       : hud.flashlightBrightness === 'HIGH'
         ? 'HIGH'
         : 'MED';
+
+  const grid = hud.electricalGrid;
+  const powerBusStatus = (() => {
+    if (!grid) {
+      return hud.powerRestored
+        ? { label: '220V On', cls: 'text-emerald-400' }
+        : { label: 'Power Off', cls: 'text-amber-300' };
+    }
+    if (grid.wings.CENTRAL_EXIT === 'TRIPPED') {
+      return { label: 'Exit Tripped', cls: 'text-red-400 font-semibold' };
+    }
+    if (grid.mainBusOn && grid.circuitBalanced && grid.wings.CENTRAL_EXIT === 'ACTIVE') {
+      return { label: '220V On', cls: 'text-emerald-400 font-semibold' };
+    }
+    if (grid.backupActive) {
+      return {
+        label: `110V ${Math.round(grid.backupCharge)}%`,
+        cls: 'text-amber-300 font-semibold',
+      };
+    }
+    if (hud.powerRestored) {
+      return { label: 'Exit Off', cls: 'text-amber-300 font-semibold' };
+    }
+    return { label: 'Power Off', cls: 'text-slate-400' };
+  })();
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-3 sm:p-5">
@@ -291,7 +341,7 @@ export function GameHUD({
               {/* Survival Timer or Level 3 Objectives */}
               <div className="font-mono-tabular text-xs font-medium">
                 {hud.levelId === 3 ? (
-                  <span className="text-slate-200">
+                  <span className="inline-flex flex-wrap items-center text-slate-200">
                     Cards {hud.cardsCollected}/{hud.totalCards}
                     {hud.hasMasterKey && (
                       <>
@@ -300,9 +350,47 @@ export function GameHUD({
                       </>
                     )}
                     <span className="mx-1.5 text-slate-600">·</span>
-                    <span className={hud.powerRestored ? 'text-emerald-400' : 'text-amber-300'}>
-                      {hud.powerRestored ? 'Power On' : 'Power Off'}
-                    </span>
+                    <span className={powerBusStatus.cls}>{powerBusStatus.label}</span>
+                    {grid && (
+                      <span
+                        className="ml-1.5 inline-flex items-center gap-1 border border-slate-700/80 bg-slate-900/70 px-1.5 py-0.5 text-[10px] leading-none"
+                        title={WING_HUD_ORDER.map(
+                          (w) => `${w.label}: ${wingStatusText(grid.wings[w.id])}`
+                        ).join(' · ')}
+                      >
+                        {WING_HUD_ORDER.map((w) => {
+                          const st = grid.wings[w.id];
+                          const cls =
+                            st === 'ACTIVE'
+                              ? 'text-emerald-400'
+                              : st === 'BACKUP'
+                                ? 'text-amber-300'
+                                : st === 'TRIPPED'
+                                  ? 'text-red-400 font-bold'
+                                  : 'text-slate-500';
+                          return (
+                            <span
+                              key={w.id}
+                              className={cls}
+                              title={`${w.label}: ${wingStatusText(st)}`}
+                            >
+                              {w.short}
+                            </span>
+                          );
+                        })}
+                      </span>
+                    )}
+                    {grid?.activeFailureLabel && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span
+                          className="border border-red-800/70 bg-red-950/60 px-1.5 py-0.5 text-[10px] font-semibold text-red-300"
+                          title={grid.activeFailureLabel}
+                        >
+                          Fault: {grid.activeFailureLabel}
+                        </span>
+                      </>
+                    )}
                     {hud.isHiding ? (
                       <>
                         <span className="mx-1.5 text-slate-600">·</span>

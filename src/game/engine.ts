@@ -7,14 +7,17 @@ import {
 import { createLevel } from './levels';
 import type {
   AccessCardItem,
+  BackupRelay,
   BatteryPickup,
   CorridorDoor,
   DecoyItem,
   DifficultyMode,
+  ElectricalGridState,
   EscapeRouteKind,
   EvidenceItem,
   FlashlightBrightness,
   HidingSpot,
+  HospitalWingId,
   HudSnapshot,
   KeyItem,
   LevelConfig,
@@ -28,6 +31,7 @@ import type {
   SecretHatch,
   Vec2,
   WhisperDirection,
+  WingPowerStatus,
 } from './types';
 
 interface FogPuff {
@@ -123,6 +127,16 @@ interface SoundWave {
   age: number;
   maxAge: number;
   rgb: string;
+}
+
+interface ElectricalSpark {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  maxAge: number;
+  color: string;
 }
 
 interface BlockerRuntimeState {
@@ -294,6 +308,12 @@ export class WhisperHallEngine {
   private statusBannerTimer = 0;
   private globalPowerOutageTimer = 0;
   private hudSyncTimer = 0;
+  private electricalGrid: ElectricalGridState = this.createDefaultElectricalGrid();
+  private electricalSparks: ElectricalSpark[] = [];
+  private electricalFailureCooldown = 20;
+  private electricalFailureBannerTimer = 0;
+  private postRestoreTripShield = 0;
+  private wingAutoRecloseTimers: Partial<Record<HospitalWingId, number>> = {};
 
   // Algorithmic Horror Director & dynamic pacing state
   private director = new HorrorDirector();
@@ -469,6 +489,12 @@ export class WhisperHallEngine {
     this.activePulseAge = 0;
     this.shakeIntensity = 0;
     this.globalPowerOutageTimer = 0;
+    this.electricalGrid = this.createDefaultElectricalGrid();
+    this.electricalSparks = [];
+    this.electricalFailureCooldown = levelId === 3 ? 22 : 999;
+    this.electricalFailureBannerTimer = 0;
+    this.postRestoreTripShield = 0;
+    this.wingAutoRecloseTimers = {};
     this.jumpScareAlpha = 0;
     this.jumpScareTriggered = false;
     this.blockerStunTimer = 0;
@@ -669,24 +695,444 @@ export class WhisperHallEngine {
     this.emitHudSnapshot();
   }
 
-  public completePowerPuzzle(): void {
+  private createDefaultElectricalGrid(): ElectricalGridState {
+    return {
+      mainBusOn: false,
+      circuitBalanced: false,
+      backupActive: false,
+      backupCharge: 100,
+      activeFailureLabel: null,
+      wings: {
+        NORTH_WARDS: 'TRIPPED',
+        OPERATING_THEATRE: 'OFFLINE',
+        SOUTH_ICU: 'OFFLINE',
+        CENTRAL_EXIT: 'OFFLINE',
+      },
+      wingSwitches: {
+        NORTH_WARDS: false,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: true,
+        CENTRAL_EXIT: true,
+      },
+      wingTripped: {
+        NORTH_WARDS: true,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: false,
+        CENTRAL_EXIT: false,
+      },
+    };
+  }
+
+  private recomputeElectricalWings(): void {
+    const hasMain =
+      this.electricalGrid.mainBusOn && this.electricalGrid.circuitBalanced;
+    const hasBackup =
+      this.electricalGrid.backupActive && this.electricalGrid.backupCharge > 0.5;
+    const wings: HospitalWingId[] = [
+      'NORTH_WARDS',
+      'OPERATING_THEATRE',
+      'SOUTH_ICU',
+      'CENTRAL_EXIT',
+    ];
+    for (const w of wings) {
+      let st: WingPowerStatus = 'OFFLINE';
+      if (this.electricalGrid.wingTripped[w]) {
+        st = 'TRIPPED';
+      } else if (!this.electricalGrid.wingSwitches[w]) {
+        st = 'OFFLINE';
+      } else if (hasMain) {
+        st = 'ACTIVE';
+      } else if (hasBackup) {
+        st = 'BACKUP';
+      }
+      this.electricalGrid.wings[w] = st;
+    }
+  }
+
+  public updateElectricalGrid(grid: ElectricalGridState, isFault = false): void {
+    const prevBackup = this.electricalGrid.backupActive;
+    this.electricalGrid = {
+      ...grid,
+      backupCharge: this.electricalGrid.backupCharge,
+      wings: { ...grid.wings },
+      wingSwitches: { ...grid.wingSwitches },
+      wingTripped: { ...grid.wingTripped },
+    };
+    this.recomputeElectricalWings();
+
+    if (isFault) {
+      this.electricalFailureBannerTimer = 4.5;
+      this.audio.playElectricalArc();
+      this.audio.playBreakerTrip();
+      if (this.level.powerPanel) {
+        this.spawnElectricalSparks(
+          this.level.powerPanel.x + this.level.powerPanel.w / 2,
+          this.level.powerPanel.y + this.level.powerPanel.h / 2,
+          16,
+          '#f87171'
+        );
+      }
+    } else if (prevBackup !== this.electricalGrid.backupActive) {
+      this.audio.playBackupEngage(this.electricalGrid.backupActive);
+      if (this.electricalGrid.backupActive && !this.level.powerPanel?.solved) {
+        this.statusBanner =
+          '110V Emergency Backup Online — Wings lit in amber. Restore 220V for Emergency Exit.';
+        this.statusBannerTimer = 3.6;
+      }
+    }
+
+    if (
+      this.level.powerPanel &&
+      this.electricalGrid.mainBusOn &&
+      this.electricalGrid.circuitBalanced &&
+      this.electricalGrid.wings.CENTRAL_EXIT === 'ACTIVE' &&
+      this.electricalGrid.wings.NORTH_WARDS === 'ACTIVE' &&
+      this.electricalGrid.wings.OPERATING_THEATRE === 'ACTIVE' &&
+      this.electricalGrid.wings.SOUTH_ICU === 'ACTIVE'
+    ) {
+      this.level.powerPanel.solved = true;
+    }
+
+    this.emitHudSnapshot();
+  }
+
+  private spawnElectricalSparks(
+    x: number,
+    y: number,
+    count = 14,
+    color = '#fbbf24'
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 135;
+      this.electricalSparks.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        age: 0,
+        maxAge: 0.28 + Math.random() * 0.34,
+        color,
+      });
+    }
+  }
+
+  private getWingJunctionPoint(wingId: HospitalWingId): Vec2 {
+    switch (wingId) {
+      case 'NORTH_WARDS':
+        return { x: 710, y: 392 };
+      case 'OPERATING_THEATRE':
+        return { x: 1820, y: 392 };
+      case 'SOUTH_ICU':
+        return { x: 1440, y: 860 };
+      case 'CENTRAL_EXIT':
+      default:
+        return { x: 1920, y: 540 };
+    }
+  }
+
+  private formatWingName(wingId: HospitalWingId): string {
+    switch (wingId) {
+      case 'NORTH_WARDS':
+        return 'North Wards';
+      case 'OPERATING_THEATRE':
+        return 'Surgical Theatre';
+      case 'SOUTH_ICU':
+        return 'South ICU Wing';
+      case 'CENTRAL_EXIT':
+        return 'Central & Exit Bus';
+    }
+  }
+
+  private toggleBackupRelayFromWorld(): void {
+    const relay = this.level.backupRelay;
+    if (!relay) return;
+    const rx = relay.x + relay.w / 2;
+    const ry = relay.y + relay.h / 2;
+    const pan = Math.max(-0.95, Math.min(0.95, (rx - this.player.x) / 360));
+
+    // If any wing breaker tripped, resetting from the Central Relay recovers faults cleanly!
+    const trippedWings = (
+      ['NORTH_WARDS', 'OPERATING_THEATRE', 'SOUTH_ICU', 'CENTRAL_EXIT'] as HospitalWingId[]
+    ).filter((w) => this.electricalGrid.wingTripped[w]);
+
+    if (trippedWings.length > 0 && this.level.powerPanel?.solved) {
+      for (const w of trippedWings) {
+        this.electricalGrid.wingTripped[w] = false;
+        this.electricalGrid.wingSwitches[w] = true;
+        delete this.wingAutoRecloseTimers[w];
+      }
+      this.electricalGrid.activeFailureLabel = null;
+      this.electricalFailureBannerTimer = 0;
+      this.recomputeElectricalWings();
+      this.audio.playBackupEngage(true);
+      this.spawnElectricalSparks(rx, ry, 10, '#34d399');
+      this.statusBanner = `Relay Reset: ${trippedWings.map((w) => this.formatWingName(w)).join(', ')} restored to 220V!`;
+      this.statusBannerTimer = 3.4;
+      this.emitHudSnapshot();
+      return;
+    }
+
+    if (this.electricalGrid.backupCharge <= 1 && !this.electricalGrid.backupActive) {
+      this.audio.playBreakerTrip(pan);
+      this.statusBanner =
+        '110V Backup Reserve depleted — restore 220V Grid in Generator Room.';
+      this.statusBannerTimer = 3.2;
+      this.emitHudSnapshot();
+      return;
+    }
+
+    const next = !this.electricalGrid.backupActive;
+    this.electricalGrid.backupActive = next;
+    if (next) {
+      // Clear non-overload trips on Central & North Wards and prioritize Corridor + North lighting within 95A
+      this.electricalGrid.wingTripped.CENTRAL_EXIT = false;
+      this.electricalGrid.wingTripped.NORTH_WARDS = false;
+      this.electricalGrid.wingSwitches = {
+        CENTRAL_EXIT: true,
+        NORTH_WARDS: true,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: false,
+      };
+      this.electricalGrid.activeFailureLabel = null;
+      this.spawnElectricalSparks(rx, ry, 12, '#fbbf24');
+      this.statusBanner =
+        '110V Emergency Backup Engaged (Central Hall & North Wards lit amber). Restore 220V for Exit!';
+    } else {
+      this.statusBanner = '110V Emergency Backup disengaged — reserve conserved.';
+    }
+    this.recomputeElectricalWings();
+    this.audio.playBackupEngage(next);
+    this.emitAcousticEvent(rx, ry, 210, 'sound');
+    this.statusBannerTimer = 3.8;
+    this.emitHudSnapshot();
+  }
+
+  private triggerElectricalFailureEvent(
+    kind: 'arc_surge' | 'wing_trip'
+  ): void {
+    if (this.level.id !== 3) return;
+    const panel = this.level.powerPanel;
+    const px = panel ? panel.x + panel.w / 2 : this.player.x;
+    const py = panel ? panel.y + panel.h / 2 : this.player.y;
+    const pan = Math.max(-0.95, Math.min(0.95, (px - this.player.x) / 420));
+
+    if (kind === 'wing_trip') {
+      const candidates: HospitalWingId[] = this.level.powerPanel?.solved
+        ? ['NORTH_WARDS', 'OPERATING_THEATRE', 'SOUTH_ICU']
+        : (['NORTH_WARDS', 'OPERATING_THEATRE', 'SOUTH_ICU', 'CENTRAL_EXIT'] as HospitalWingId[]).filter(
+            (w) =>
+              this.electricalGrid.wings[w] === 'BACKUP' ||
+              this.electricalGrid.wings[w] === 'ACTIVE'
+          );
+
+      if (candidates.length > 0) {
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        this.electricalGrid.wingTripped[picked] = true;
+        this.electricalGrid.activeFailureLabel = `${this.formatWingName(picked)} Trip`;
+        this.electricalFailureBannerTimer = 6.5;
+        // If Main 220V was already solved, auto-reclose tripped side wing after 11s (or earlier via relay/panel)
+        if (this.level.powerPanel?.solved) {
+          this.wingAutoRecloseTimers[picked] = 11.5;
+        }
+        this.recomputeElectricalWings();
+
+        const j = this.getWingJunctionPoint(picked);
+        const jPan = Math.max(-0.95, Math.min(0.95, (j.x - this.player.x) / 420));
+        this.spawnElectricalSparks(j.x, j.y, 18, '#f87171');
+        this.audio.playBreakerTrip(jPan);
+        this.audio.playElectricalArc(jPan);
+        this.statusBanner = `Electrical Failure: ${this.formatWingName(picked)} breaker tripped!`;
+        this.statusBannerTimer = 3.2;
+        this.emitHudSnapshot();
+        return;
+      }
+    }
+
+    // Arc surge & brief light dip (mitigated when 110V Backup or 220V is active)
+    this.globalPowerOutageTimer = this.electricalGrid.backupActive
+      ? 1.8
+      : this.level.powerPanel?.solved
+        ? 2.2
+        : 3.1;
+    this.electricalGrid.activeFailureLabel = 'Grid Arc Surge';
+    this.electricalFailureBannerTimer = 4.2;
+    this.audio.playElectricalArc(pan);
+    this.audio.playLightFlicker();
+    this.spawnElectricalSparks(px, py, 14, '#fbbf24');
+    // Spark a nearby ceiling fixture in current corridor too
+    const nearLight = this.level.ceilingLights.find(
+      (l) => Math.hypot(l.x - this.player.x, l.y - this.player.y) < 380
+    );
+    if (nearLight) {
+      this.spawnElectricalSparks(nearLight.x, nearLight.y, 12, '#38bdf8');
+    }
+    this.statusBanner = this.electricalGrid.backupActive
+      ? 'Electrical arc surge — 110V Emergency Backup holding corridor lights!'
+      : 'Electrical failure! Fuse arc knocked out corridor lighting!';
+    this.statusBannerTimer = 2.8;
+    this.emitHudSnapshot();
+  }
+
+  private updateElectricalSystem(dt: number): void {
+    // Decay spark particles
+    for (let i = this.electricalSparks.length - 1; i >= 0; i--) {
+      const s = this.electricalSparks[i];
+      s.age += dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.vx *= Math.exp(-4.5 * dt);
+      s.vy *= Math.exp(-4.5 * dt);
+      if (s.age >= s.maxAge) {
+        this.electricalSparks.splice(i, 1);
+      }
+    }
+
+    if (this.level.id !== 3) return;
+
+    if (this.postRestoreTripShield > 0) {
+      this.postRestoreTripShield = Math.max(0, this.postRestoreTripShield - dt);
+    }
+    if (this.electricalFailureBannerTimer > 0) {
+      this.electricalFailureBannerTimer = Math.max(
+        0,
+        this.electricalFailureBannerTimer - dt
+      );
+      if (this.electricalFailureBannerTimer <= 0) {
+        this.electricalGrid.activeFailureLabel = null;
+      }
+    }
+
+    // Auto-reclose side wing trips after brief downtime if main 220V grid is solved
+    for (const wingKey of Object.keys(
+      this.wingAutoRecloseTimers
+    ) as HospitalWingId[]) {
+      const t = this.wingAutoRecloseTimers[wingKey];
+      if (typeof t !== 'number') continue;
+      const nextT = t - dt;
+      if (nextT <= 0) {
+        delete this.wingAutoRecloseTimers[wingKey];
+        if (this.electricalGrid.wingTripped[wingKey]) {
+          this.electricalGrid.wingTripped[wingKey] = false;
+          this.electricalGrid.wingSwitches[wingKey] = true;
+          this.recomputeElectricalWings();
+          const j = this.getWingJunctionPoint(wingKey);
+          this.spawnElectricalSparks(j.x, j.y, 8, '#34d399');
+        }
+      } else {
+        this.wingAutoRecloseTimers[wingKey] = nextT;
+      }
+    }
+
+    const mainRunning =
+      this.electricalGrid.mainBusOn && this.electricalGrid.circuitBalanced;
+
+    // Backup Reserve battery drain when powering lights off-grid; recharge on 220V Main
+    if (this.electricalGrid.backupActive && !mainRunning) {
+      const backupDrain = this.difficulty === 'NIGHTMARE' ? 1.15 : 0.78;
+      this.electricalGrid.backupCharge = Math.max(
+        0,
+        this.electricalGrid.backupCharge - backupDrain * dt
+      );
+      if (this.electricalGrid.backupCharge <= 0) {
+        this.electricalGrid.backupActive = false;
+        this.recomputeElectricalWings();
+        this.audio.playBackupEngage(false);
+        this.statusBanner =
+          '110V Emergency Backup depleted — restore 220V in Generator Room.';
+        this.statusBannerTimer = 3.4;
+      }
+    } else if (mainRunning && this.electricalGrid.backupCharge < 100) {
+      this.electricalGrid.backupCharge = Math.min(
+        100,
+        this.electricalGrid.backupCharge + 5 * dt
+      );
+    }
+
+    // Periodic electrical failure events in the abandoned hospital
+    this.electricalFailureCooldown -= dt;
+    if (this.electricalFailureCooldown <= 0 && this.elapsedTime > 12) {
+      const baseCd =
+        this.difficulty === 'EASY'
+          ? 28
+          : this.difficulty === 'HARD'
+            ? 19
+            : this.difficulty === 'NIGHTMARE'
+              ? 16
+              : 23;
+      this.electricalFailureCooldown = baseCd + Math.random() * 8;
+      if (this.postRestoreTripShield <= 0) {
+        const canTripWing =
+          this.electricalGrid.backupActive ||
+          Boolean(this.level.powerPanel?.solved);
+        this.triggerElectricalFailureEvent(
+          canTripWing && Math.random() < 0.55 ? 'wing_trip' : 'arc_surge'
+        );
+      }
+    }
+  }
+
+  public completePowerPuzzle(extraGrid?: ElectricalGridState): void {
     if (!this.level.powerPanel) return;
     this.level.powerPanel.solved = true;
+    if (extraGrid) {
+      this.electricalGrid = {
+        ...extraGrid,
+        mainBusOn: true,
+        circuitBalanced: true,
+        backupCharge: this.electricalGrid.backupCharge,
+        activeFailureLabel: null,
+        wings: { ...extraGrid.wings },
+        wingSwitches: { ...extraGrid.wingSwitches },
+        wingTripped: {
+          NORTH_WARDS: false,
+          OPERATING_THEATRE: false,
+          SOUTH_ICU: false,
+          CENTRAL_EXIT: false,
+        },
+      };
+    } else {
+      this.electricalGrid.mainBusOn = true;
+      this.electricalGrid.circuitBalanced = true;
+      this.electricalGrid.activeFailureLabel = null;
+      this.electricalGrid.wingSwitches = {
+        NORTH_WARDS: true,
+        OPERATING_THEATRE: true,
+        SOUTH_ICU: true,
+        CENTRAL_EXIT: true,
+      };
+      this.electricalGrid.wingTripped = {
+        NORTH_WARDS: false,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: false,
+        CENTRAL_EXIT: false,
+      };
+    }
+    this.wingAutoRecloseTimers = {};
+    this.recomputeElectricalWings();
+    this.postRestoreTripShield = 22;
     this.audio.playPowerRestore();
     this.globalPowerOutageTimer = 0;
+
+    this.spawnElectricalSparks(
+      this.level.powerPanel.x + this.level.powerPanel.w / 2,
+      this.level.powerPanel.y + this.level.powerPanel.h / 2,
+      20,
+      '#34d399'
+    );
 
     const cards = this.level.accessCards ?? [];
     const collectedCount = cards.filter((c) => c.collected).length;
 
     if (collectedCount >= cards.length) {
       this.statusBanner =
-        '220V Emergency Power Restored! Use the 3 Access Cards at the East Exit Console.';
+        '220V Hospital Grid Online across all 4 wings! Insert your 3 Access Cards at the East Exit Console.';
     } else {
-      this.statusBanner = `220V Emergency Power Restored! Collect ${
+      this.statusBanner = `220V Hospital Grid Online! Collect ${
         cards.length - collectedCount
       } remaining access card(s).`;
     }
-    this.statusBannerTimer = 4.5;
+    this.statusBannerTimer = 4.8;
 
     // Power surge attracts the Hospital Shadow Monster to investigate!
     this.director.notifyProgressMilestone(this.computeProgressRatio(), this.difficulty);
@@ -704,6 +1150,15 @@ export class WhisperHallEngine {
       collectedCards: (this.level.accessCards ?? []).map((c) => ({ ...c })),
       hasMasterKey: Boolean(this.level.keyItems?.some((k) => k.collected)),
       powerRestored: Boolean(this.level.powerPanel?.solved),
+      electricalGrid:
+        this.level.id === 3
+          ? {
+              ...this.electricalGrid,
+              wings: { ...this.electricalGrid.wings },
+              wingSwitches: { ...this.electricalGrid.wingSwitches },
+              wingTripped: { ...this.electricalGrid.wingTripped },
+            }
+          : undefined,
     };
   }
 
@@ -721,10 +1176,10 @@ export class WhisperHallEngine {
 
   public completePuzzleStation(
     stationId: string,
-    extra?: { terminalAction?: string }
+    extra?: { terminalAction?: string; electricalGrid?: ElectricalGridState }
   ): void {
     if (stationId === 'l3-breaker-panel') {
-      this.completePowerPuzzle();
+      this.completePowerPuzzle(extra?.electricalGrid);
       return;
     }
 
@@ -906,9 +1361,15 @@ export class WhisperHallEngine {
       return;
     }
 
-    // 3. Interact with Emergency Breaker Circuit
+    // 3. Interact with Emergency Breaker Panel (or reopen if any wing breaker is tripped/offline)
     const panel = this.getNearbyPowerPanel();
-    if (panel && !panel.solved) {
+    const panelNeedsAttention =
+      panel &&
+      (!panel.solved ||
+        Object.values(this.electricalGrid.wings).some(
+          (w) => w === 'TRIPPED' || w === 'OFFLINE'
+        ));
+    if (panel && panelNeedsAttention) {
       this.audio.playSwitchClick();
       this.notifyMonsterNoise(this.player.x, this.player.y, 210, 'sound');
       this.clearInputs();
@@ -922,17 +1383,24 @@ export class WhisperHallEngine {
           w: panel.w,
           h: panel.h,
           label: panel.label,
-          subtitle: 'St. Jude 220V Power Routing',
+          subtitle: 'St. Jude 220V Wing Distribution & Backup',
           code: '220',
           hints: [
-            'Connect Top-Left (240V IN) to Bottom-Right (EXIT) by rotating conduit tiles.',
-            'Route through the -20V regulator at row 2, col 3 to hit exact 220V (or press Highlight Next Tile).',
+            'Rotate conduits from 240V IN through the -20V regulator to BUS, switch Main 220V Bus ON, and reset/enable all 4 wing breakers.',
+            'Path: (1,1)->(1,2)->(2,2)->(2,3)[-20V]->(3,3)->(3,4)->(4,4). Press Highlight Next Tile if stuck, or engage 110V Backup for temporary wing lighting.',
           ],
-          rewardText: '220V Emergency Power Restored!',
+          rewardText: '220V Hospital Grid Active Across All 4 Wings!',
           solved: panel.solved,
         },
         this.buildPuzzleContext()
       );
+      return;
+    }
+
+    // 3a. Interact with Central Corridor 110V Emergency Backup Transfer Box
+    const relay = this.getNearbyBackupRelay();
+    if (relay) {
+      this.toggleBackupRelayFromWorld();
       return;
     }
 
@@ -1047,7 +1515,7 @@ export class WhisperHallEngine {
     );
 
     if (door.isTrueExit) {
-      // Check Level 3 requirements (3 Access Cards + Emergency Power + Card Console)
+      // Check Level 3 requirements (3 Access Cards + 220V Central & Exit Power + Card Console)
       if (this.level.id === 3) {
         const exitConsole = this.level.puzzleStations?.find(
           (s) => s.id === 'l3-emergency-exit'
@@ -1061,7 +1529,10 @@ export class WhisperHallEngine {
         }
         const cards = this.level.accessCards ?? [];
         const collected = cards.filter((c) => c.collected).length;
-        const powerOk = Boolean(this.level.powerPanel?.solved);
+        const exitWing = this.electricalGrid.wings.CENTRAL_EXIT;
+        const powerOk = Boolean(
+          this.level.powerPanel?.solved && exitWing === 'ACTIVE'
+        );
         if (collected < cards.length || !powerOk) {
           this.audio.playSuspenseStinger(false);
           const missing: string[] = [];
@@ -1069,10 +1540,16 @@ export class WhisperHallEngine {
             missing.push(`${cards.length - collected} access card(s)`);
           }
           if (!powerOk) {
-            missing.push('emergency breaker power');
+            missing.push(
+              exitWing === 'BACKUP'
+                ? '220V Main Power (110V Backup insufficient)'
+                : exitWing === 'TRIPPED'
+                  ? 'reset tripped Central & Exit breaker'
+                  : '220V Hospital Breaker power'
+            );
           }
           this.statusBanner = `Emergency Exit Locked — Need ${missing.join(' & ')}.`;
-          this.statusBannerTimer = 3.4;
+          this.statusBannerTimer = 3.6;
           this.emitHudSnapshot();
           return;
         }
@@ -1505,6 +1982,7 @@ export class WhisperHallEngine {
     this.updateThrownDecoys(dt);
     this.updateSwingingDoors(dt);
     this.updateDirector(dt);
+    this.updateElectricalSystem(dt);
     if (this.blockerStunTimer > 0) {
       this.blockerStunTimer = Math.max(0, this.blockerStunTimer - dt);
     }
@@ -2369,12 +2847,16 @@ export class WhisperHallEngine {
 
     switch (kind) {
       case 'power_surge': {
-        this.globalPowerOutageTimer = this.directorState.outageDuration;
-        this.audio.playLightFlicker();
-        this.audio.playSuddenHorrorEvent('vent_bang', pan);
         if (this.level.id === 3) {
-          this.statusBanner = 'Hospital lights suddenly failed!';
-          this.statusBannerTimer = 2.4;
+          this.triggerElectricalFailureEvent(
+            this.level.powerPanel?.solved && this.postRestoreTripShield <= 0
+              ? 'wing_trip'
+              : 'arc_surge'
+          );
+        } else {
+          this.globalPowerOutageTimer = this.directorState.outageDuration;
+          this.audio.playLightFlicker();
+          this.audio.playSuddenHorrorEvent('vent_bang', pan);
         }
         break;
       }
@@ -3984,6 +4466,14 @@ export class WhisperHallEngine {
     return Math.hypot(this.player.x - cx, this.player.y - cy) < 68 ? p : null;
   }
 
+  private getNearbyBackupRelay(): BackupRelay | null {
+    const r = this.level.backupRelay;
+    if (!r) return null;
+    const cx = r.x + r.w / 2;
+    const cy = r.y + r.h / 2;
+    return Math.hypot(this.player.x - cx, this.player.y - cy) < 64 ? r : null;
+  }
+
   private getActiveTutorialPrompt(): string | null {
     if (!this.level.tutorialPrompts) return null;
     for (const tp of this.level.tutorialPrompts) {
@@ -4029,6 +4519,7 @@ export class WhisperHallEngine {
       const decoy = this.getNearbyDecoyItem();
       const battery = this.getNearbyBatteryPickup();
       const panel = this.getNearbyPowerPanel();
+      const relay = this.getNearbyBackupRelay();
       const puzzle = this.getNearbyPuzzleStation();
       const hatch = this.getNearbySecretHatch();
       const spot = this.getNearbyHidingSpot();
@@ -4046,8 +4537,24 @@ export class WhisperHallEngine {
         interactPrompt = `Press E to take ${decoy.label}`;
       } else if (battery) {
         interactPrompt = `Press E to take ${battery.label}`;
-      } else if (panel && !panel.solved) {
+      } else if (
+        panel &&
+        (!panel.solved ||
+          Object.values(this.electricalGrid.wings).some(
+            (w) => w === 'TRIPPED' || w === 'OFFLINE'
+          ))
+      ) {
         interactPrompt = `Press E to open ${panel.label}`;
+      } else if (relay) {
+        const hasTrips = Object.values(this.electricalGrid.wingTripped).some(
+          Boolean
+        );
+        interactPrompt =
+          hasTrips && this.level.powerPanel?.solved
+            ? 'Press E to Reset Tripped Wing Relay'
+            : this.electricalGrid.backupActive
+              ? 'Press E to Disengage 110V Backup Relay'
+              : 'Press E to Engage 110V Emergency Backup';
       } else if (puzzle && !puzzle.solved) {
         interactPrompt = `Press E to use ${puzzle.label}`;
       } else if (hatch) {
@@ -4099,7 +4606,19 @@ export class WhisperHallEngine {
       cardsCollected: collectedCards,
       totalCards: cards.length,
       hasMasterKey,
-      powerRestored: Boolean(this.level.powerPanel?.solved),
+      powerRestored: Boolean(
+        this.level.powerPanel?.solved &&
+          (this.level.id !== 3 || this.electricalGrid.wings.CENTRAL_EXIT === 'ACTIVE')
+      ),
+      electricalGrid:
+        this.level.id === 3
+          ? {
+              ...this.electricalGrid,
+              wings: { ...this.electricalGrid.wings },
+              wingSwitches: { ...this.electricalGrid.wingSwitches },
+              wingTripped: { ...this.electricalGrid.wingTripped },
+            }
+          : null,
       isHiding: this.player.isHiding,
       flashlightOn: this.player.flashlightOn,
       flashlightBattery: Math.round(this.player.flashlightBattery),
@@ -4148,6 +4667,7 @@ export class WhisperHallEngine {
     this.renderObstacleShadows(ctx);
     this.renderHidingSpots(ctx);
     this.renderSecretHatch(ctx);
+    this.renderHospitalConduitsAndRelays(ctx);
     this.renderPowerPanel(ctx);
     this.renderPuzzleStations(ctx);
     this.renderAccessCards(ctx);
@@ -4168,6 +4688,7 @@ export class WhisperHallEngine {
     if (!this.player.isHiding || this.player.hideBlend < 0.96) {
       this.renderPlayer(ctx);
     }
+    this.renderElectricalSparks(ctx);
     this.renderFogAndDust(ctx);
 
     ctx.restore();
@@ -4480,20 +5001,186 @@ export class WhisperHallEngine {
     }
   }
 
+  private getWingCircuitStroke(status: WingPowerStatus): string {
+    if (status === 'ACTIVE') return 'rgba(52, 211, 153, 0.72)';
+    if (status === 'BACKUP') return 'rgba(245, 158, 11, 0.72)';
+    if (status === 'TRIPPED') return 'rgba(239, 68, 68, 0.75)';
+    return 'rgba(71, 85, 105, 0.32)';
+  }
+
+  private renderHospitalConduitsAndRelays(ctx: CanvasRenderingContext2D): void {
+    if (this.level.id !== 3 || !this.level.powerPanel) return;
+    const p = this.level.powerPanel;
+    const px = p.x + p.w / 2;
+    const py = p.y + p.h / 2;
+
+    const trunks: Array<{ wing: HospitalWingId; pts: Vec2[]; labelPos: Vec2; short: string }> = [
+      {
+        wing: 'SOUTH_ICU',
+        pts: [{ x: px, y: py }, { x: 1640, y: 860 }, { x: 350, y: 860 }],
+        labelPos: { x: 1475, y: 860 },
+        short: 'SOUTH',
+      },
+      {
+        wing: 'CENTRAL_EXIT',
+        pts: [{ x: px, y: py }, { x: 1880, y: 540 }, { x: 2180, y: 540 }],
+        labelPos: { x: 1880, y: 540 },
+        short: 'EXIT BUS',
+      },
+      {
+        wing: 'NORTH_WARDS',
+        pts: [{ x: px, y: py }, { x: 1380, y: 540 }, { x: 1180, y: 382 }, { x: 260, y: 382 }],
+        labelPos: { x: 1180, y: 382 },
+        short: 'NORTH',
+      },
+      {
+        wing: 'OPERATING_THEATRE',
+        pts: [{ x: px, y: py }, { x: 1820, y: 540 }, { x: 1820, y: 382 }],
+        labelPos: { x: 1820, y: 382 },
+        short: 'THEATRE',
+      },
+    ];
+
+    ctx.save();
+    for (const trunk of trunks) {
+      const status = this.electricalGrid.wings[trunk.wing];
+      const stroke = this.getWingCircuitStroke(status);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = status === 'ACTIVE' ? 3 : 2;
+      if (status === 'BACKUP') {
+        ctx.setLineDash([8, 6]);
+        ctx.lineDashOffset = -this.elapsedTime * 26;
+      } else if (status === 'TRIPPED') {
+        ctx.setLineDash([4, 4]);
+      } else {
+        ctx.setLineDash([]);
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(trunk.pts[0].x, trunk.pts[0].y);
+      for (let i = 1; i < trunk.pts.length; i++) {
+        ctx.lineTo(trunk.pts[i].x, trunk.pts[i].y);
+      }
+      ctx.stroke();
+
+      // Wing junction indicator node
+      ctx.setLineDash([]);
+      const jx = trunk.labelPos.x;
+      const jy = trunk.labelPos.y;
+      ctx.fillStyle = '#070b12';
+      ctx.fillRect(jx - 12, jy - 8, 24, 16);
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(jx - 12, jy - 8, 24, 16);
+
+      ctx.fillStyle =
+        status === 'ACTIVE'
+          ? '#34d399'
+          : status === 'BACKUP'
+            ? '#fbbf24'
+            : status === 'TRIPPED'
+              ? '#ef4444'
+              : '#475569';
+      ctx.beginPath();
+      ctx.arc(jx, jy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Central Corridor 110V Backup Transfer Box
+    const relay = this.level.backupRelay;
+    if (relay) {
+      const active = this.electricalGrid.backupActive;
+      const mainOnline =
+        this.electricalGrid.mainBusOn && this.electricalGrid.circuitBalanced;
+      ctx.fillStyle = active ? '#271a08' : mainOnline ? '#0c241b' : '#111827';
+      ctx.fillRect(relay.x, relay.y, relay.w, relay.h);
+      ctx.strokeStyle = active
+        ? '#f59e0b'
+        : mainOnline
+          ? '#34d399'
+          : '#64748b';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(relay.x, relay.y, relay.w, relay.h);
+
+      ctx.fillStyle = active
+        ? '#fbbf24'
+        : mainOnline
+          ? '#34d399'
+          : '#94a3b8';
+      ctx.beginPath();
+      ctx.arc(relay.x + relay.w - 9, relay.y + 8, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fillRect(relay.x + 8, relay.y + 10, 14, 8);
+    }
+    ctx.restore();
+  }
+
+  private renderElectricalSparks(ctx: CanvasRenderingContext2D): void {
+    if (this.electricalSparks.length === 0) return;
+    ctx.save();
+    for (const s of this.electricalSparks) {
+      const life = Math.max(0, 1 - s.age / s.maxAge);
+      ctx.globalAlpha = life;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * 0.04, s.y - s.vy * 0.04);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private renderPowerPanel(ctx: CanvasRenderingContext2D): void {
     const p = this.level.powerPanel;
     if (!p) return;
     ctx.save();
-    ctx.fillStyle = p.solved ? '#0f291e' : '#2a1618';
+    const hasMain =
+      p.solved &&
+      this.electricalGrid.mainBusOn &&
+      this.electricalGrid.circuitBalanced;
+    const hasBackup = this.electricalGrid.backupActive;
+    const anyTripped = Object.values(this.electricalGrid.wingTripped).some(Boolean);
+
+    ctx.fillStyle = hasMain ? '#0f291e' : hasBackup ? '#261b0b' : '#2a1618';
     ctx.fillRect(p.x, p.y, p.w, p.h);
-    ctx.strokeStyle = p.solved ? '#34d399' : '#f59e0b';
+    ctx.strokeStyle = anyTripped
+      ? '#ef4444'
+      : hasMain
+        ? '#34d399'
+        : hasBackup
+          ? '#f59e0b'
+          : '#f59e0b';
     ctx.lineWidth = 2;
     ctx.strokeRect(p.x, p.y, p.w, p.h);
 
-    ctx.fillStyle = p.solved ? '#34d399' : '#ef4444';
-    ctx.beginPath();
-    ctx.arc(p.x + p.w - 10, p.y + 10, 3.5, 0, Math.PI * 2);
-    ctx.fill();
+    // 4 Wing Status Indicator LEDs across the top of the panel
+    const wingKeys: HospitalWingId[] = [
+      'NORTH_WARDS',
+      'OPERATING_THEATRE',
+      'SOUTH_ICU',
+      'CENTRAL_EXIT',
+    ];
+    wingKeys.forEach((wk, i) => {
+      const st = this.electricalGrid.wings[wk];
+      ctx.fillStyle =
+        st === 'ACTIVE'
+          ? '#34d399'
+          : st === 'BACKUP'
+            ? '#fbbf24'
+            : st === 'TRIPPED'
+              ? '#ef4444'
+              : '#475569';
+      ctx.beginPath();
+      ctx.arc(p.x + 11 + i * 11, p.y + 11, 2.7, 0, Math.PI * 2);
+      ctx.fill();
+    });
+
+    // Bottom bus bar indicator
+    ctx.fillStyle = hasMain ? '#34d399' : hasBackup ? '#f59e0b' : '#ef4444';
+    ctx.fillRect(p.x + 10, p.y + p.h - 9, p.w - 20, 3);
     ctx.restore();
   }
 
@@ -5330,6 +6017,26 @@ export class WhisperHallEngine {
       ctx.lineWidth = 2;
       ctx.strokeRect(door.x, door.y, door.w, door.h);
 
+      // Level 3 Emergency Exit circuit power & 3-card status LEDs
+      if (this.level.id === 3 && door.id === 'l3-emergency-exit') {
+        const exitWing = this.electricalGrid.wings.CENTRAL_EXIT;
+        const powerOk = Boolean(this.level.powerPanel?.solved && exitWing === 'ACTIVE');
+        ctx.fillStyle = powerOk
+          ? '#34d399'
+          : exitWing === 'BACKUP'
+            ? '#f59e0b'
+            : '#ef4444';
+        ctx.beginPath();
+        ctx.arc(door.x - 10, door.y + 18, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        const cards = this.level.accessCards ?? [];
+        cards.forEach((c, idx) => {
+          ctx.fillStyle = c.collected ? '#38bdf8' : '#334155';
+          ctx.fillRect(door.x - 13, door.y + 34 + idx * 14, 6, 8);
+        });
+      }
+
       ctx.restore();
     }
   }
@@ -5779,7 +6486,37 @@ export class WhisperHallEngine {
     isLit: boolean;
     intensity: number;
     sputter: boolean;
+    backupAmber?: boolean;
   } {
+    if (this.level.id === 3 && light.wingId) {
+      const wingStatus = this.electricalGrid.wings[light.wingId];
+      if (wingStatus === 'ACTIVE') {
+        if (this.globalPowerOutageTimer > 0 && light.color !== 'red') {
+          return { isLit: false, intensity: 0, sputter: true };
+        }
+        const steadyWave = Math.sin(this.elapsedTime * 1.4 + light.phase) * 0.08 + 0.92;
+        return { isLit: true, intensity: steadyWave, sputter: false };
+      }
+
+      if (wingStatus === 'BACKUP') {
+        if (this.globalPowerOutageTimer > 0 && light.color !== 'red') {
+          return { isLit: false, intensity: 0, sputter: true };
+        }
+        const emergencyWave = Math.sin(this.elapsedTime * 2.2 + light.phase) * 0.14 + 0.58;
+        return {
+          isLit: true,
+          intensity: emergencyWave,
+          sputter: false,
+          backupAmber: true,
+        };
+      }
+
+      // Wing is OFFLINE or TRIPPED: only pilot red emergency lights & generator room beacon softly flicker
+      if (light.color !== 'red' && light.id !== 'l3-power') {
+        return { isLit: false, intensity: 0, sputter: wingStatus === 'TRIPPED' };
+      }
+    }
+
     if (this.globalPowerOutageTimer > 0 && light.color !== 'red') {
       return { isLit: false, intensity: 0, sputter: false };
     }
@@ -5794,9 +6531,20 @@ export class WhisperHallEngine {
     const signal = wave * 0.68 + rapidBurst * 0.32;
     const isLit = !ballastDip && signal > 1 - light.dutyCycle;
     const sputter = ballastDip || signal < (1 - light.dutyCycle) + 0.08;
-    const intensity = isLit ? 0.42 + 0.52 * wave - (sputter ? 0.18 : 0) : 0;
+    const rawIntensity = isLit ? 0.42 + 0.52 * wave - (sputter ? 0.18 : 0) : 0;
+    const dimmedOffline =
+      this.level.id === 3 &&
+      light.wingId &&
+      (this.electricalGrid.wings[light.wingId] === 'OFFLINE' ||
+        this.electricalGrid.wings[light.wingId] === 'TRIPPED')
+        ? 0.48
+        : 1;
 
-    return { isLit, intensity: Math.max(0, intensity), sputter };
+    return {
+      isLit,
+      intensity: Math.max(0, rawIntensity * dimmedOffline),
+      sputter,
+    };
   }
 
   private renderFluorescentFixtures(ctx: CanvasRenderingContext2D): void {
@@ -6288,7 +7036,7 @@ export class WhisperHallEngine {
         x: light.x,
         y: light.y,
         radius: light.radius,
-        color: light.color,
+        color: state.backupAmber ? 'amber' : light.color,
         intensity: state.intensity,
       });
     }

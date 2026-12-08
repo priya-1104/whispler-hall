@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  BatteryCharging,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -8,6 +11,7 @@ import {
   Lightbulb,
   Lock,
   Power,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Terminal,
@@ -16,8 +20,11 @@ import {
 } from 'lucide-react';
 import type {
   DifficultyMode,
+  ElectricalGridState,
+  HospitalWingId,
   PuzzleModalContext,
   PuzzleStation,
+  WingPowerStatus,
 } from '../game/types';
 
 export type { PuzzleModalContext };
@@ -26,10 +33,57 @@ interface PuzzleModalProps {
   station: PuzzleStation;
   context: PuzzleModalContext;
   difficulty: DifficultyMode;
-  onSolve: (stationId: string, extra?: { terminalAction?: string }) => void;
+  onSolve: (
+    stationId: string,
+    extra?: { terminalAction?: string; electricalGrid?: ElectricalGridState }
+  ) => void;
+  onUpdatePowerGrid?: (grid: ElectricalGridState, isFault?: boolean) => void;
   onCancel: () => void;
   onBeep: (isError?: boolean) => void;
   onSolvedAudio: () => void;
+}
+
+const HOSPITAL_WINGS: Array<{
+  id: HospitalWingId;
+  name: string;
+  areas: string;
+  amps: number;
+}> = [
+  { id: 'NORTH_WARDS', name: 'North Wards', areas: 'Elevators · Rm 101 · Rm 102', amps: 35 },
+  { id: 'OPERATING_THEATRE', name: 'Surgical Theatre', areas: 'Operation Wing · Console', amps: 45 },
+  { id: 'SOUTH_ICU', name: 'South Wing', areas: 'Reception · ICU 103 · Gen', amps: 40 },
+  { id: 'CENTRAL_EXIT', name: 'Central & Exit', areas: 'Main Hall · Emergency Seal', amps: 50 },
+];
+
+const BACKUP_MAX_AMPS = 95;
+const MAIN_MAX_AMPS = 200;
+
+function computeWingStatuses(
+  mainBusOn: boolean,
+  circuitBalanced: boolean,
+  backupActive: boolean,
+  backupCharge: number,
+  wingSwitches: Record<HospitalWingId, boolean>,
+  wingTripped: Record<HospitalWingId, boolean>
+): Record<HospitalWingId, WingPowerStatus> {
+  const result = {} as Record<HospitalWingId, WingPowerStatus>;
+  const hasMain = mainBusOn && circuitBalanced;
+  const hasBackup = backupActive && backupCharge > 0.5;
+
+  for (const w of HOSPITAL_WINGS) {
+    if (wingTripped[w.id]) {
+      result[w.id] = 'TRIPPED';
+    } else if (!wingSwitches[w.id]) {
+      result[w.id] = 'OFFLINE';
+    } else if (hasMain) {
+      result[w.id] = 'ACTIVE';
+    } else if (hasBackup) {
+      result[w.id] = 'BACKUP';
+    } else {
+      result[w.id] = 'OFFLINE';
+    }
+  }
+  return result;
 }
 
 // ==================== CIRCUIT GRID DEFINITIONS ====================
@@ -159,6 +213,7 @@ export function PuzzleModal({
   context,
   difficulty,
   onSolve,
+  onUpdatePowerGrid,
   onCancel,
   onBeep,
   onSolvedAudio,
@@ -187,11 +242,40 @@ export function PuzzleModal({
   // Symbol sequence state
   const [symbolSeq, setSymbolSeq] = useState<string[]>([]);
 
-  // Circuit grid state
+  // Circuit & Wing Distribution state
   const [circuitRots, setCircuitRots] = useState<number[]>(() =>
-    INITIAL_CIRCUIT_GRID.map((t) => t.rot)
+    context.electricalGrid?.circuitBalanced
+      ? INITIAL_CIRCUIT_GRID.map((t) => t.targetRot)
+      : INITIAL_CIRCUIT_GRID.map((t) => t.rot)
   );
   const [highlightedCell, setHighlightedCell] = useState<number | null>(null);
+  const [mainBusOn, setMainBusOn] = useState<boolean>(
+    () => context.electricalGrid?.mainBusOn ?? false
+  );
+  const [backupActive, setBackupActive] = useState<boolean>(
+    () => context.electricalGrid?.backupActive ?? false
+  );
+  const [wingSwitches, setWingSwitches] = useState<Record<HospitalWingId, boolean>>(
+    () =>
+      context.electricalGrid?.wingSwitches ?? {
+        NORTH_WARDS: false,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: true,
+        CENTRAL_EXIT: true,
+      }
+  );
+  const [wingTripped, setWingTripped] = useState<Record<HospitalWingId, boolean>>(
+    () =>
+      context.electricalGrid?.wingTripped ?? {
+        NORTH_WARDS: true,
+        OPERATING_THEATRE: false,
+        SOUTH_ICU: false,
+        CENTRAL_EXIT: false,
+      }
+  );
+  const [panelFaultLabel, setPanelFaultLabel] = useState<string | null>(
+    () => context.electricalGrid?.activeFailureLabel ?? null
+  );
 
   // Terminal state
   const [terminalLog, setTerminalLog] = useState<string[]>(() => {
@@ -221,7 +305,10 @@ export function PuzzleModal({
   // Key & Card state
   const [slottedCards, setSlottedCards] = useState<string[]>([]);
 
-  const completePuzzle = (extra?: { terminalAction?: string }) => {
+  const completePuzzle = (extra?: {
+    terminalAction?: string;
+    electricalGrid?: ElectricalGridState;
+  }) => {
     if (completed) return;
     setErrorMsg(null);
     setCompleted(true);
@@ -283,6 +370,92 @@ export function PuzzleModal({
 
     return { powered, exitConnected, outputVolts, isBalanced };
   }, [circuitRots]);
+
+  const backupCharge = context.electricalGrid?.backupCharge ?? 100;
+
+  const wingStatuses = useMemo(
+    () =>
+      computeWingStatuses(
+        mainBusOn,
+        circuitEvaluation.isBalanced,
+        backupActive,
+        backupCharge,
+        wingSwitches,
+        wingTripped
+      ),
+    [
+      mainBusOn,
+      circuitEvaluation.isBalanced,
+      backupActive,
+      backupCharge,
+      wingSwitches,
+      wingTripped,
+    ]
+  );
+
+  const activeAmps = useMemo(() => {
+    return HOSPITAL_WINGS.reduce((sum, w) => {
+      const st = wingStatuses[w.id];
+      return st === 'ACTIVE' || st === 'BACKUP' ? sum + w.amps : sum;
+    }, 0);
+  }, [wingStatuses]);
+
+  const anyWingTripped = HOSPITAL_WINGS.some((w) => wingTripped[w.id]);
+  const allWingsActive220 = HOSPITAL_WINGS.every(
+    (w) => wingStatuses[w.id] === 'ACTIVE'
+  );
+  const canRestoreFull220 =
+    circuitEvaluation.isBalanced &&
+    mainBusOn &&
+    !anyWingTripped &&
+    allWingsActive220;
+
+  const buildSnapshotGrid = (
+    nextMain: boolean,
+    nextBalanced: boolean,
+    nextBackup: boolean,
+    nextSwitches: Record<HospitalWingId, boolean>,
+    nextTripped: Record<HospitalWingId, boolean>,
+    nextFault: string | null
+  ): ElectricalGridState => ({
+    mainBusOn: nextMain,
+    circuitBalanced: nextBalanced,
+    backupActive: nextBackup,
+    backupCharge,
+    activeFailureLabel: nextFault,
+    wings: computeWingStatuses(
+      nextMain,
+      nextBalanced,
+      nextBackup,
+      backupCharge,
+      nextSwitches,
+      nextTripped
+    ),
+    wingSwitches: nextSwitches,
+    wingTripped: nextTripped,
+  });
+
+  const syncGridLive = (
+    nextMain: boolean,
+    nextBalanced: boolean,
+    nextBackup: boolean,
+    nextSwitches: Record<HospitalWingId, boolean>,
+    nextTripped: Record<HospitalWingId, boolean>,
+    nextFault: string | null,
+    isFault = false
+  ) => {
+    onUpdatePowerGrid?.(
+      buildSnapshotGrid(
+        nextMain,
+        nextBalanced,
+        nextBackup,
+        nextSwitches,
+        nextTripped,
+        nextFault
+      ),
+      isFault
+    );
+  };
 
   // Keyboard support for keypad
   useEffect(() => {
@@ -422,7 +595,11 @@ export function PuzzleModal({
       aria-labelledby="puzzle-modal-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
     >
-      <div className="w-full max-w-lg border border-slate-700 bg-[#0A0E15] p-6 shadow-2xl">
+      <div
+        className={`w-full border border-slate-700 bg-[#0A0E15] p-6 shadow-2xl ${
+          station.type === 'circuit' ? 'max-w-3xl' : 'max-w-lg'
+        }`}
+      >
         {/* Header */}
         <div className="flex items-start justify-between gap-4">
           <div>
@@ -474,13 +651,14 @@ export function PuzzleModal({
           </div>
         )}
 
-        {/* ==================== 1. ELECTRICAL CIRCUIT GRID ==================== */}
+        {/* ==================== 1. ELECTRICAL CIRCUIT & WING DISTRIBUTION ==================== */}
         {station.type === 'circuit' && (
-          <div className="mt-4">
-            <div className="flex items-center justify-between border border-slate-800 bg-[#06090F] px-3.5 py-2.5 text-xs">
+          <div className="mt-4 space-y-4">
+            {/* Top Telemetry Strip */}
+            <div className="grid grid-cols-1 gap-2 border border-slate-800 bg-[#06090F] px-3.5 py-2.5 text-xs sm:grid-cols-3">
               <div className="flex items-center gap-2 text-slate-300">
                 <Zap
-                  className={`h-4 w-4 ${
+                  className={`h-4 w-4 shrink-0 ${
                     circuitEvaluation.isBalanced
                       ? 'text-emerald-400'
                       : circuitEvaluation.exitConnected
@@ -488,143 +666,607 @@ export function PuzzleModal({
                         : 'text-amber-400'
                   }`}
                 />
-                <span>Input: 240V · Target Output: 220V</span>
+                <span className="font-mono-tabular">
+                  Bus Voltage:{' '}
+                  <strong
+                    className={
+                      circuitEvaluation.isBalanced
+                        ? 'text-emerald-400'
+                        : circuitEvaluation.exitConnected
+                          ? 'text-red-400'
+                          : 'text-amber-300'
+                    }
+                  >
+                    {circuitEvaluation.exitConnected
+                      ? `${circuitEvaluation.outputVolts}V`
+                      : 'OPEN'}
+                  </strong>{' '}
+                  <span className="text-slate-500">/ 220V</span>
+                </span>
               </div>
-              <span
-                className={`font-mono-tabular font-bold ${
-                  circuitEvaluation.isBalanced
-                    ? 'text-emerald-400'
-                    : circuitEvaluation.exitConnected
-                      ? 'text-red-400'
-                      : 'text-amber-300'
-                }`}
-              >
-                {circuitEvaluation.exitConnected
-                  ? `${circuitEvaluation.outputVolts}V`
-                  : 'OPEN'}
-              </span>
+
+              <div className="flex items-center gap-2 text-slate-300">
+                <Activity className="h-4 w-4 shrink-0 text-sky-400" />
+                <span className="font-mono-tabular">
+                  Wing Load:{' '}
+                  <strong className="text-white">{activeAmps}A</strong>{' '}
+                  <span className="text-slate-500">
+                    / {mainBusOn && circuitEvaluation.isBalanced ? MAIN_MAX_AMPS : backupActive ? BACKUP_MAX_AMPS : 0}A
+                  </span>
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 sm:justify-end">
+                {panelFaultLabel || anyWingTripped ? (
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                    {panelFaultLabel ?? 'Breaker Tripped'}
+                  </span>
+                ) : canRestoreFull220 ? (
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-emerald-400">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    220V Grid Ready
+                  </span>
+                ) : backupActive ? (
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular font-semibold text-amber-300">
+                    <BatteryCharging className="h-3.5 w-3.5" />
+                    110V Backup ({Math.round(backupCharge)}%)
+                  </span>
+                ) : (
+                  <span className="font-mono-tabular text-slate-400">
+                    Main Bus Standby
+                  </span>
+                )}
+              </div>
             </div>
 
-            <p className="mt-2 text-[11px] text-slate-400">
-              Click conduit tiles to rotate 90° and route power from Top-Left (240V) to Bottom-Right through the -20V regulator.
-            </p>
-
-            <div className="mt-3 flex items-center justify-center gap-2">
-              <span className="font-mono-tabular text-[10px] font-bold text-cyan-400 uppercase self-start mt-6">
-                IN →
-              </span>
-              <div className="grid grid-cols-4 gap-1.5 bg-[#05080D] p-2 border border-slate-800">
-                {INITIAL_CIRCUIT_GRID.map((tile, idx) => {
-                  const rot = circuitRots[idx];
-                  const ports = getTilePorts(tile.shape, rot);
-                  const isPowered = circuitEvaluation.powered.has(idx);
-                  const isHinted = highlightedCell === idx;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      disabled={completed}
-                      onClick={() => {
-                        onBeep(false);
-                        setHighlightedCell(null);
-                        setCircuitRots((prev) =>
-                          prev.map((v, i) => (i === idx ? (v + 1) % 4 : v))
-                        );
-                      }}
-                      className={`relative flex h-14 w-14 items-center justify-center border transition-colors ${
-                        isHinted
-                          ? 'border-amber-400 bg-amber-950/40 animate-pulse'
-                          : isPowered
-                            ? 'border-cyan-500/70 bg-[#0D2130]'
-                            : 'border-slate-800 bg-[#0C111B] hover:border-slate-600'
+            <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              {/* Left: 4x4 Circuit Conduit Connections & Main Bus Switch */}
+              <div className="flex flex-col justify-between border border-slate-800/80 bg-[#06090F]/70 p-3.5">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-200">
+                      1. Circuit Connections (240V → 220V)
+                    </span>
+                    <span
+                      className={`font-mono-tabular text-[11px] font-semibold ${
+                        circuitEvaluation.isBalanced
+                          ? 'text-emerald-400'
+                          : circuitEvaluation.exitConnected
+                            ? 'text-red-400'
+                            : 'text-slate-400'
                       }`}
                     >
-                      <svg viewBox="0 0 40 40" className="h-11 w-11">
-                        {ports.includes('N') && (
-                          <line
-                            x1="20"
-                            y1="20"
-                            x2="20"
-                            y2="0"
-                            stroke={isPowered ? '#38bdf8' : '#475569'}
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                          />
-                        )}
-                        {ports.includes('S') && (
-                          <line
-                            x1="20"
-                            y1="20"
-                            x2="20"
-                            y2="40"
-                            stroke={isPowered ? '#38bdf8' : '#475569'}
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                          />
-                        )}
-                        {ports.includes('W') && (
-                          <line
-                            x1="20"
-                            y1="20"
-                            x2="0"
-                            y2="20"
-                            stroke={isPowered ? '#38bdf8' : '#475569'}
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                          />
-                        )}
-                        {ports.includes('E') && (
-                          <line
-                            x1="20"
-                            y1="20"
-                            x2="40"
-                            y2="20"
-                            stroke={isPowered ? '#38bdf8' : '#475569'}
-                            strokeWidth="6"
-                            strokeLinecap="round"
-                          />
-                        )}
-                        <circle
-                          cx="20"
-                          cy="20"
-                          r={tile.dropVolts ? 6.5 : 4}
-                          fill={
-                            tile.dropVolts
-                              ? '#f59e0b'
-                              : isPowered
-                                ? '#7dd3fc'
-                                : '#64748b'
-                          }
-                        />
-                      </svg>
-                      {tile.label && (
-                        <span className="absolute bottom-0.5 right-1 font-mono-tabular text-[9px] font-bold text-amber-300">
-                          {tile.label}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              <span className="font-mono-tabular text-[10px] font-bold text-emerald-400 uppercase self-end mb-6">
-                → EXIT
-              </span>
-            </div>
+                      {circuitEvaluation.isBalanced
+                        ? 'Regulated 220V'
+                        : circuitEvaluation.exitConnected
+                          ? circuitEvaluation.outputVolts > 220
+                            ? 'Surge Fault'
+                            : 'Under-Voltage'
+                          : 'Disconnected'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Rotate conduits from IN (240V) through the -20V regulator to OUT. Avoid -30V/-40V branches.
+                  </p>
 
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                disabled={!circuitEvaluation.isBalanced || completed}
-                onClick={() => completePuzzle()}
-                className={`flex h-10 items-center gap-2 px-5 text-xs font-semibold transition-colors ${
-                  circuitEvaluation.isBalanced
-                    ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                    : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                }`}
-              >
-                <Power className="h-4 w-4" />
-                <span>Engage 220V Breaker</span>
-              </button>
+                  <div className="mt-3 flex items-center justify-center gap-2">
+                    <span className="self-start mt-5 font-mono-tabular text-[10px] font-bold text-cyan-400 uppercase">
+                      240V →
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5 border border-slate-800 bg-[#05080D] p-2">
+                      {INITIAL_CIRCUIT_GRID.map((tile, idx) => {
+                        const rot = circuitRots[idx];
+                        const ports = getTilePorts(tile.shape, rot);
+                        const isPowered = circuitEvaluation.powered.has(idx);
+                        const isHinted = highlightedCell === idx;
+                        const faultedEnd =
+                          isPowered &&
+                          circuitEvaluation.exitConnected &&
+                          !circuitEvaluation.isBalanced;
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            disabled={completed}
+                            onClick={() => {
+                              onBeep(false);
+                              setErrorMsg(null);
+                              setPanelFaultLabel(null);
+                              setHighlightedCell(null);
+                              const nextRots = circuitRots.map((v, i) =>
+                                i === idx ? (v + 1) % 4 : v
+                              );
+                              setCircuitRots(nextRots);
+                              // If main bus was left ON when breaking circuit, drop mainBusOn safely
+                              if (mainBusOn) {
+                                setMainBusOn(false);
+                                syncGridLive(
+                                  false,
+                                  false,
+                                  backupActive,
+                                  wingSwitches,
+                                  wingTripped,
+                                  null
+                                );
+                              }
+                            }}
+                            className={`relative flex h-13 w-13 items-center justify-center border transition-colors ${
+                              isHinted
+                                ? 'border-amber-400 bg-amber-950/40 animate-pulse'
+                                : faultedEnd
+                                  ? 'border-red-500/70 bg-red-950/35'
+                                  : isPowered
+                                    ? circuitEvaluation.isBalanced
+                                      ? 'border-emerald-500/70 bg-[#0A241C]'
+                                      : 'border-cyan-500/70 bg-[#0D2130]'
+                                    : 'border-slate-800 bg-[#0C111B] hover:border-slate-600'
+                            }`}
+                          >
+                            <svg viewBox="0 0 40 40" className="h-10 w-10">
+                              {ports.includes('N') && (
+                                <line
+                                  x1="20"
+                                  y1="20"
+                                  x2="20"
+                                  y2="0"
+                                  stroke={
+                                    faultedEnd
+                                      ? '#f87171'
+                                      : isPowered
+                                        ? circuitEvaluation.isBalanced
+                                          ? '#34d399'
+                                          : '#38bdf8'
+                                        : '#475569'
+                                  }
+                                  strokeWidth="6"
+                                  strokeLinecap="round"
+                                />
+                              )}
+                              {ports.includes('S') && (
+                                <line
+                                  x1="20"
+                                  y1="20"
+                                  x2="20"
+                                  y2="40"
+                                  stroke={
+                                    faultedEnd
+                                      ? '#f87171'
+                                      : isPowered
+                                        ? circuitEvaluation.isBalanced
+                                          ? '#34d399'
+                                          : '#38bdf8'
+                                        : '#475569'
+                                  }
+                                  strokeWidth="6"
+                                  strokeLinecap="round"
+                                />
+                              )}
+                              {ports.includes('W') && (
+                                <line
+                                  x1="20"
+                                  y1="20"
+                                  x2="0"
+                                  y2="20"
+                                  stroke={
+                                    faultedEnd
+                                      ? '#f87171'
+                                      : isPowered
+                                        ? circuitEvaluation.isBalanced
+                                          ? '#34d399'
+                                          : '#38bdf8'
+                                        : '#475569'
+                                  }
+                                  strokeWidth="6"
+                                  strokeLinecap="round"
+                                />
+                              )}
+                              {ports.includes('E') && (
+                                <line
+                                  x1="20"
+                                  y1="20"
+                                  x2="40"
+                                  y2="20"
+                                  stroke={
+                                    faultedEnd
+                                      ? '#f87171'
+                                      : isPowered
+                                        ? circuitEvaluation.isBalanced
+                                          ? '#34d399'
+                                          : '#38bdf8'
+                                        : '#475569'
+                                  }
+                                  strokeWidth="6"
+                                  strokeLinecap="round"
+                                />
+                              )}
+                              <circle
+                                cx="20"
+                                cy="20"
+                                r={tile.dropVolts ? 6.5 : 4}
+                                fill={
+                                  tile.dropVolts
+                                    ? '#f59e0b'
+                                    : faultedEnd
+                                      ? '#f87171'
+                                      : isPowered
+                                        ? circuitEvaluation.isBalanced
+                                          ? '#6ee7b7'
+                                          : '#7dd3fc'
+                                        : '#64748b'
+                                }
+                              />
+                            </svg>
+                            {tile.label && (
+                              <span className="absolute bottom-0.5 right-1 font-mono-tabular text-[9px] font-bold text-amber-300">
+                                {tile.label}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <span className="self-end mb-5 font-mono-tabular text-[10px] font-bold text-emerald-400 uppercase">
+                      → BUS
+                    </span>
+                  </div>
+                </div>
+
+                {/* Main 220V Knife Switch */}
+                <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-200">
+                      Main 220V Bus Switch
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {mainBusOn && circuitEvaluation.isBalanced
+                        ? 'Active · Feeding wing breakers'
+                        : 'Requires regulated 220V path'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={completed}
+                    onClick={() => {
+                      if (!mainBusOn && !circuitEvaluation.isBalanced) {
+                        onBeep(true);
+                        const fault = circuitEvaluation.exitConnected
+                          ? `ARC FAULT (${circuitEvaluation.outputVolts}V)`
+                          : 'OPEN CIRCUIT FAULT';
+                        setPanelFaultLabel(fault);
+                        setErrorMsg(
+                          circuitEvaluation.exitConnected
+                            ? `Voltage mismatch (${circuitEvaluation.outputVolts}V) — route through the -20V regulator for 220V!`
+                            : 'Complete the conduit path from 240V IN to BUS before switching ON.'
+                        );
+                        syncGridLive(
+                          false,
+                          false,
+                          backupActive,
+                          wingSwitches,
+                          wingTripped,
+                          fault,
+                          true
+                        );
+                        return;
+                      }
+                      onBeep(false);
+                      setErrorMsg(null);
+                      setPanelFaultLabel(null);
+                      const nextMain = !mainBusOn;
+                      setMainBusOn(nextMain);
+                      syncGridLive(
+                        nextMain,
+                        circuitEvaluation.isBalanced,
+                        backupActive,
+                        wingSwitches,
+                        wingTripped,
+                        null
+                      );
+                    }}
+                    className={`h-9 min-w-[96px] border px-3 font-mono-tabular text-xs font-bold transition-colors ${
+                      mainBusOn && circuitEvaluation.isBalanced
+                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                        : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-sky-500/60 hover:text-white'
+                    }`}
+                  >
+                    {mainBusOn && circuitEvaluation.isBalanced ? 'BUS: ON' : 'BUS: OFF'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: Emergency Backup Power + 4 Hospital Wing Breakers */}
+              <div className="flex flex-col justify-between border border-slate-800/80 bg-[#06090F]/70 p-3.5">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-200">
+                      2. Wing Distribution &amp; Backup Power
+                    </span>
+                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                      4 Circuits
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Reset tripped breakers and enable all 4 wings on 220V, or run 110V Backup (95A max) for emergency lights.
+                  </p>
+
+                  {/* Emergency Backup Power Switch */}
+                  <div className="mt-2.5 flex items-center justify-between border border-amber-500/35 bg-amber-950/20 px-3 py-2">
+                    <div>
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                        <BatteryCharging className="h-3.5 w-3.5 text-amber-400" />
+                        <span>110V Emergency Backup</span>
+                      </div>
+                      <div className="font-mono-tabular text-[10px] text-amber-300/80">
+                        Reserve {Math.round(backupCharge)}% · 95A Lighting Cap (No Exit Seal)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={completed || backupCharge <= 1}
+                      onClick={() => {
+                        onBeep(false);
+                        setErrorMsg(null);
+                        setPanelFaultLabel(null);
+                        const nextBackup = !backupActive;
+                        let nextSwitches = { ...wingSwitches };
+                        const nextTripped = { ...wingTripped };
+                        // When switching backup ON while Main Bus is off, auto-shed excess load > 95A safely if needed
+                        if (nextBackup && !(mainBusOn && circuitEvaluation.isBalanced)) {
+                          let runningAmps = 0;
+                          for (const w of HOSPITAL_WINGS) {
+                            if (nextSwitches[w.id] && !nextTripped[w.id]) {
+                              if (runningAmps + w.amps <= BACKUP_MAX_AMPS) {
+                                runningAmps += w.amps;
+                              } else {
+                                nextSwitches[w.id] = false;
+                              }
+                            }
+                          }
+                        }
+                        setWingSwitches(nextSwitches);
+                        setBackupActive(nextBackup);
+                        syncGridLive(
+                          mainBusOn,
+                          circuitEvaluation.isBalanced,
+                          nextBackup,
+                          nextSwitches,
+                          nextTripped,
+                          null
+                        );
+                      }}
+                      className={`h-8 border px-3 font-mono-tabular text-[11px] font-bold transition-colors ${
+                        backupActive
+                          ? 'border-amber-400 bg-amber-500/25 text-amber-200 hover:bg-amber-500/35'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-500/60'
+                      }`}
+                    >
+                      {backupActive ? 'BACKUP: ON' : 'BACKUP: OFF'}
+                    </button>
+                  </div>
+
+                  {/* 4 Hospital Wing Switches */}
+                  <div className="mt-2.5 space-y-2">
+                    {HOSPITAL_WINGS.map((wing) => {
+                      const status = wingStatuses[wing.id];
+                      const isTripped = wingTripped[wing.id];
+                      const isSwitchOn = wingSwitches[wing.id];
+                      return (
+                        <div
+                          key={wing.id}
+                          className={`flex items-center justify-between border px-3 py-2 transition-colors ${
+                            status === 'TRIPPED'
+                              ? 'border-red-500/60 bg-red-950/30'
+                              : status === 'ACTIVE'
+                                ? 'border-emerald-500/50 bg-emerald-950/25'
+                                : status === 'BACKUP'
+                                  ? 'border-amber-500/50 bg-amber-950/20'
+                                  : 'border-slate-800 bg-[#0B1019]'
+                          }`}
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 ${
+                                  status === 'ACTIVE'
+                                    ? 'bg-emerald-400'
+                                    : status === 'BACKUP'
+                                      ? 'bg-amber-400'
+                                      : status === 'TRIPPED'
+                                        ? 'bg-red-500'
+                                        : 'bg-slate-600'
+                                }`}
+                              />
+                              <span className="truncate text-xs font-semibold text-white">
+                                {wing.name}
+                              </span>
+                              <span className="font-mono-tabular text-[10px] text-slate-400">
+                                {wing.amps}A
+                              </span>
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-2 text-[10px]">
+                              <span className="truncate text-slate-400">{wing.areas}</span>
+                              <span className="text-slate-600">·</span>
+                              <span
+                                className={`font-mono-tabular font-semibold whitespace-nowrap ${
+                                  status === 'ACTIVE'
+                                    ? 'text-emerald-400'
+                                    : status === 'BACKUP'
+                                      ? 'text-amber-300'
+                                      : status === 'TRIPPED'
+                                        ? 'text-red-400'
+                                        : 'text-slate-500'
+                                }`}
+                              >
+                                {status === 'ACTIVE'
+                                  ? '220V Active'
+                                  : status === 'BACKUP'
+                                    ? '110V Backup'
+                                    : status === 'TRIPPED'
+                                      ? 'Tripped Fault'
+                                      : isSwitchOn
+                                        ? 'No Bus Power'
+                                        : 'Switch Off'}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            disabled={completed}
+                            onClick={() => {
+                              setErrorMsg(null);
+                              if (isTripped) {
+                                onBeep(false);
+                                const nextTripped = { ...wingTripped, [wing.id]: false };
+                                const nextSwitches = { ...wingSwitches, [wing.id]: true };
+                                setWingTripped(nextTripped);
+                                setWingSwitches(nextSwitches);
+                                setPanelFaultLabel(null);
+                                syncGridLive(
+                                  mainBusOn,
+                                  circuitEvaluation.isBalanced,
+                                  backupActive,
+                                  nextSwitches,
+                                  nextTripped,
+                                  null
+                                );
+                                return;
+                              }
+
+                              const nextOn = !isSwitchOn;
+                              // If only Backup Power is feeding (Main Bus offline/unbalanced), enforce 95A overload protection!
+                              if (nextOn && backupActive && !(mainBusOn && circuitEvaluation.isBalanced)) {
+                                const projected =
+                                  HOSPITAL_WINGS.reduce((sum, w) => {
+                                    if (w.id === wing.id) return sum + w.amps;
+                                    return wingSwitches[w.id] && !wingTripped[w.id]
+                                      ? sum + w.amps
+                                      : sum;
+                                  }, 0);
+                                if (projected > BACKUP_MAX_AMPS) {
+                                  onBeep(true);
+                                  const nextTripped = { ...wingTripped, [wing.id]: true };
+                                  const nextSwitches = { ...wingSwitches, [wing.id]: false };
+                                  const fault = `BACKUP OVERLOAD (${projected}A > ${BACKUP_MAX_AMPS}A)`;
+                                  setWingTripped(nextTripped);
+                                  setWingSwitches(nextSwitches);
+                                  setPanelFaultLabel(fault);
+                                  setErrorMsg(
+                                    `${wing.name} tripped! 110V Backup supports max 95A (2 wings). Route 220V Main Bus for all 4 wings.`
+                                  );
+                                  syncGridLive(
+                                    mainBusOn,
+                                    circuitEvaluation.isBalanced,
+                                    backupActive,
+                                    nextSwitches,
+                                    nextTripped,
+                                    fault,
+                                    true
+                                  );
+                                  return;
+                                }
+                              }
+
+                              onBeep(false);
+                              const nextSwitches = { ...wingSwitches, [wing.id]: nextOn };
+                              setWingSwitches(nextSwitches);
+                              syncGridLive(
+                                mainBusOn,
+                                circuitEvaluation.isBalanced,
+                                backupActive,
+                                nextSwitches,
+                                wingTripped,
+                                null
+                              );
+                            }}
+                            className={`flex h-8 shrink-0 items-center gap-1 border px-2.5 font-mono-tabular text-[11px] font-bold transition-colors ${
+                              isTripped
+                                ? 'border-red-500 bg-red-500/20 text-red-200 hover:bg-red-500/35'
+                                : isSwitchOn
+                                  ? 'border-sky-500/60 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30'
+                                  : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {isTripped ? (
+                              <>
+                                <RotateCcw className="h-3 w-3" />
+                                <span>RESET</span>
+                              </>
+                            ) : isSwitchOn ? (
+                              'ON'
+                            ) : (
+                              'OFF'
+                            )}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Checklist & Final Restore CTA */}
+                <div className="mt-3 border-t border-slate-800 pt-3">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
+                    <span className={circuitEvaluation.isBalanced ? 'text-emerald-400' : 'text-slate-500'}>
+                      {circuitEvaluation.isBalanced ? '✓ 220V Circuit' : '○ Route 220V'}
+                    </span>
+                    <span className={mainBusOn && circuitEvaluation.isBalanced ? 'text-emerald-400' : 'text-slate-500'}>
+                      {mainBusOn && circuitEvaluation.isBalanced ? '✓ Main Bus ON' : '○ Main Bus'}
+                    </span>
+                    <span className={!anyWingTripped && allWingsActive220 ? 'text-emerald-400' : 'text-slate-500'}>
+                      {!anyWingTripped && allWingsActive220 ? '✓ All 4 Wings' : '○ Enable All Wings'}
+                    </span>
+                  </div>
+
+                  <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2">
+                    {backupActive && !canRestoreFull220 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          syncGridLive(
+                            mainBusOn,
+                            circuitEvaluation.isBalanced,
+                            backupActive,
+                            wingSwitches,
+                            wingTripped,
+                            panelFaultLabel
+                          );
+                          onCancel();
+                        }}
+                        className="flex h-9 items-center gap-1.5 border border-amber-500/60 bg-amber-950/35 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-950/55"
+                      >
+                        <BatteryCharging className="h-3.5 w-3.5" />
+                        <span>Run 110V Backup &amp; Exit</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={!canRestoreFull220 || completed}
+                      onClick={() => {
+                        const finalGrid = buildSnapshotGrid(
+                          true,
+                          true,
+                          backupActive,
+                          wingSwitches,
+                          wingTripped,
+                          null
+                        );
+                        completePuzzle({ electricalGrid: finalGrid });
+                      }}
+                      className={`flex h-9 items-center gap-2 px-4 text-xs font-semibold transition-colors ${
+                        canRestoreFull220
+                          ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                          : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                      }`}
+                    >
+                      <Power className="h-4 w-4" />
+                      <span>Restore 220V Grid</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -985,14 +1627,31 @@ export function PuzzleModal({
             ) : (
               <div className="space-y-3">
                 <div className="flex items-center justify-between border border-slate-800 bg-[#06090F] px-3.5 py-2 text-xs">
-                  <span className="text-slate-300">Emergency Generator Bus</span>
-                  <span
-                    className={`font-mono-tabular font-semibold ${
-                      context.powerRestored ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {context.powerRestored ? '220V ONLINE' : 'OFFLINE'}
-                  </span>
+                  <span className="text-slate-300">Emergency Exit 220V Bus</span>
+                  {(() => {
+                    const exitWing = context.electricalGrid?.wings.CENTRAL_EXIT;
+                    const exitOnline =
+                      context.powerRestored && exitWing === 'ACTIVE';
+                    return (
+                      <span
+                        className={`font-mono-tabular font-semibold ${
+                          exitOnline
+                            ? 'text-emerald-400'
+                            : exitWing === 'TRIPPED'
+                              ? 'text-red-400'
+                              : 'text-amber-400'
+                        }`}
+                      >
+                        {exitOnline
+                          ? '220V ONLINE'
+                          : exitWing === 'TRIPPED'
+                            ? 'CIRCUIT TRIPPED — RESET BREAKER'
+                            : exitWing === 'BACKUP'
+                              ? '110V BACKUP ONLY (NEED 220V)'
+                              : 'OFFLINE — RESTORE 220V GRID'}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 {/* 3 Ordered Reader Slots */}
@@ -1068,23 +1727,38 @@ export function PuzzleModal({
                   })}
                 </div>
 
-                <div className="flex justify-end pt-1">
-                  <button
-                    type="button"
-                    disabled={
-                      !context.powerRestored || slottedCards.length < 3 || completed
-                    }
-                    onClick={() => completePuzzle()}
-                    className={`flex h-10 items-center gap-2 px-5 text-xs font-semibold ${
-                      context.powerRestored && slottedCards.length >= 3
-                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                        : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                    }`}
-                  >
-                    <Cpu className="h-4 w-4" />
-                    <span>Unseal Emergency Exit</span>
-                  </button>
-                </div>
+                {(() => {
+                  const exitPowered =
+                    context.powerRestored &&
+                    (!context.electricalGrid ||
+                      context.electricalGrid.wings.CENTRAL_EXIT === 'ACTIVE');
+                  const readyToUnlock =
+                    exitPowered && slottedCards.length >= 3 && !completed;
+                  return (
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-slate-400">
+                        {!exitPowered
+                          ? 'Restore 220V Central & Exit power in Generator Room.'
+                          : slottedCards.length < 3
+                            ? 'Insert all 3 wing access cards above.'
+                            : 'Power & cards verified — ready to unseal.'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!readyToUnlock}
+                        onClick={() => completePuzzle()}
+                        className={`flex h-10 shrink-0 items-center gap-2 px-5 text-xs font-semibold ${
+                          readyToUnlock
+                            ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                            : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                        }`}
+                      >
+                        <Cpu className="h-4 w-4" />
+                        <span>Unseal Emergency Exit</span>
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
           </div>

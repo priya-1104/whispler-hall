@@ -1410,6 +1410,92 @@ export class HorrorAudioEngine {
     osc.stop(now + 1.25);
   }
 
+  public playElectricalArc(pan = 0): void {
+    if (!this.canTrigger('electrical_arc', 450, true)) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.35);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.95, Math.min(0.95, pan)), now);
+    panner.connect(this.sfxGain);
+
+    // High-voltage arc crackle
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(2600, now);
+    bp.frequency.exponentialRampToValueAtTime(950, now + 0.24);
+    bp.Q.setValueAtTime(3.2, now);
+
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(0.22, now + 0.015);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+    src.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(panner);
+    src.start(now, Math.random() * 0.8, 0.28);
+    src.stop(now + 0.29);
+
+    // 120Hz transformer buzz burst
+    const osc = this.ctx.createOscillator();
+    const oGain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(120, now);
+    oGain.gain.setValueAtTime(0.11, now);
+    oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    osc.connect(oGain);
+    oGain.connect(panner);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  public playBreakerTrip(pan = 0): void {
+    if (!this.canTrigger('breaker_trip', 450, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.45);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.95, Math.min(0.95, pan)), now);
+    panner.connect(this.sfxGain);
+
+    // Heavy solenoid clack + power drop
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(185, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.34);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    osc.connect(gain);
+    gain.connect(panner);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
+  public playBackupEngage(active: boolean): void {
+    if (!this.canTrigger('backup_engage', 350, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.55);
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(active ? 85 : 195, now);
+    osc.frequency.exponentialRampToValueAtTime(active ? 195 : 75, now + 0.42);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.46);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.48);
+  }
+
   public playMonsterStep(pan: number, proximity: number): void {
     if (!this.canTrigger('monster_step', 220)) return;
     if (!this.ctx || !this.sfxGain) return;

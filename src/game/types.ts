@@ -62,6 +62,25 @@ export interface Obstacle extends Rect {
   label?: string;
 }
 
+export type HospitalWingId =
+  | 'NORTH_WARDS'
+  | 'OPERATING_THEATRE'
+  | 'SOUTH_ICU'
+  | 'CENTRAL_EXIT';
+
+export type WingPowerStatus = 'OFFLINE' | 'BACKUP' | 'ACTIVE' | 'TRIPPED';
+
+export interface ElectricalGridState {
+  mainBusOn: boolean;
+  circuitBalanced: boolean;
+  backupActive: boolean;
+  backupCharge: number; // 0..100
+  activeFailureLabel: string | null;
+  wings: Record<HospitalWingId, WingPowerStatus>;
+  wingSwitches: Record<HospitalWingId, boolean>;
+  wingTripped: Record<HospitalWingId, boolean>;
+}
+
 export interface CeilingLight {
   id: string;
   x: number;
@@ -71,6 +90,7 @@ export interface CeilingLight {
   flickerSpeed: number;
   dutyCycle: number; // 0..1 proportion of time lit
   phase: number;
+  wingId?: HospitalWingId;
 }
 
 export interface CorridorDoor extends Rect {
@@ -166,6 +186,7 @@ export interface PuzzleModalContext {
   collectedCards: AccessCardItem[];
   hasMasterKey: boolean;
   powerRestored: boolean;
+  electricalGrid?: ElectricalGridState;
 }
 
 export interface HidingSpot extends Rect {
@@ -178,6 +199,11 @@ export interface PowerPanel extends Rect {
   id: string;
   label: string;
   solved: boolean;
+}
+
+export interface BackupRelay extends Rect {
+  id: string;
+  label: string;
 }
 
 export type FlashlightBrightness = 'LOW' | 'MEDIUM' | 'HIGH';
@@ -302,6 +328,7 @@ export interface LevelConfig {
   secretHatch?: SecretHatch;
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
+  backupRelay?: BackupRelay;
   bloodStains?: BloodStain[];
   roomLabels?: RoomLabel[];
   hospitalMonster?: HospitalMonsterConfig;
@@ -341,6 +368,7 @@ export interface HudSnapshot {
   totalCards: number;
   hasMasterKey: boolean;
   powerRestored: boolean;
+  electricalGrid?: ElectricalGridState | null;
   isHiding: boolean;
   flashlightOn: boolean;
   flashlightBattery: number;
