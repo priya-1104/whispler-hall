@@ -179,6 +179,10 @@ export function GameHUD({
                   <span className="font-mono-tabular text-[11px] font-medium text-cyan-300">
                     Sprint
                   </span>
+                ) : hud.isCrouching ? (
+                  <span className="font-mono-tabular text-[11px] font-medium text-sky-300">
+                    Crouch
+                  </span>
                 ) : null}
               </div>
 

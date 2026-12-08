@@ -24,6 +24,7 @@ const INITIAL_HUD: HudSnapshot = {
   stamina: 100,
   maxStamina: 100,
   isSprinting: false,
+  isCrouching: false,
   isExhausted: false,
   adrenalineRemaining: 0,
   regenRemaining: 0,
@@ -226,6 +227,10 @@ export default function App() {
     engineRef.current?.dropDecoyObject();
   }, []);
 
+  const handleToggleCrouch = useCallback(() => {
+    engineRef.current?.toggleCrouch();
+  }, []);
+
   const handleSolvePuzzle = useCallback(
     (stationId: string, extra?: { terminalAction?: string }) => {
       const engine = engineRef.current;
@@ -349,6 +354,12 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyC' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.toggleCrouch();
+        return;
+      }
+
       engineRef.current?.setKeyState(e.code, true);
     };
 
@@ -419,6 +430,8 @@ export default function App() {
               onMoveVector={handleTouchMove}
               onInteract={handleInteract}
               onSprintChange={handleTouchSprint}
+              onToggleCrouch={handleToggleCrouch}
+              isCrouching={hud.isCrouching}
               onDropDecoy={handleDropDecoy}
               decoyCount={hud.decoyCount}
             />

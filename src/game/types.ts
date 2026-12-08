@@ -285,6 +285,7 @@ export interface HudSnapshot {
   stamina: number;
   maxStamina: number;
   isSprinting: boolean;
+  isCrouching: boolean;
   isExhausted: boolean;
   adrenalineRemaining: number;
   regenRemaining: number;

@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react';
-import { DoorOpen, FlaskConical, Zap } from 'lucide-react';
+import { ArrowDownToLine, DoorOpen, FlaskConical, Zap } from 'lucide-react';
 import type { Vec2 } from '../game/types';
 
 interface MobileControlsProps {
   onMoveVector: (vec: Vec2) => void;
   onInteract: () => void;
   onSprintChange?: (sprinting: boolean) => void;
+  onToggleCrouch?: () => void;
+  isCrouching?: boolean;
   onDropDecoy?: () => void;
   decoyCount?: number;
 }
@@ -14,6 +16,8 @@ export function MobileControls({
   onMoveVector,
   onInteract,
   onSprintChange,
+  onToggleCrouch,
+  isCrouching = false,
   onDropDecoy,
   decoyCount = 0,
 }: MobileControlsProps) {
@@ -92,8 +96,8 @@ export function MobileControls({
         />
       </div>
 
-      {/* Right Action Cluster: Drop Decoy, Hold Sprint & Interact */}
-      <div className="flex items-end gap-3">
+      {/* Right Action Cluster: Drop Decoy, Toggle Crouch, Hold Sprint & Interact */}
+      <div className="flex items-end gap-2.5">
         {onDropDecoy && (
           <button
             type="button"
@@ -110,6 +114,23 @@ export function MobileControls({
             <span className="font-mono-tabular text-[10px] font-semibold">
               Q ({decoyCount})
             </span>
+          </button>
+        )}
+
+        {onToggleCrouch && (
+          <button
+            type="button"
+            onClick={onToggleCrouch}
+            aria-label={isCrouching ? 'Stand Up' : 'Toggle Crouch'}
+            aria-pressed={isCrouching}
+            className={`pointer-events-auto flex h-14 w-14 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-full border shadow-lg backdrop-blur-md transition-colors active:scale-95 ${
+              isCrouching
+                ? 'border-sky-400 bg-sky-950/90 text-sky-200'
+                : 'border-slate-600/80 bg-[#0B0E14]/85 text-slate-200'
+            }`}
+          >
+            <ArrowDownToLine className="h-4 w-4" />
+            <span className="text-[10px] font-semibold">Crouch</span>
           </button>
         )}
 

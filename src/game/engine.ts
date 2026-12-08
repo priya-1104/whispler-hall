@@ -133,6 +133,10 @@ interface BlockerRuntimeState {
   alertCooldown: number;
   stuckTimer: number;
   lastPos: Vec2;
+  stridePhase: number;
+  alertBlend: number;
+  attackTimer: number;
+  stunBlend: number;
 }
 
 interface MonsterRuntime {
@@ -157,6 +161,12 @@ interface MonsterRuntime {
   investigateReason: MonsterInvestigateReason;
   sawPlayerHide: boolean;
   stridePhase: number;
+  chaseBlend: number;
+  investigateBlend: number;
+  searchBlend: number;
+  attackTimer: number;
+  attackAngle: number;
+  recoilTimer: number;
 }
 
 export interface EngineCallbacks {
@@ -196,6 +206,7 @@ export class WhisperHallEngine {
     stamina: 100,
     maxStamina: 100,
     isSprinting: false,
+    isCrouching: false,
     isExhausted: false,
     adrenalineTimer: 0,
     regenTimer: 0,
@@ -210,6 +221,14 @@ export class WhisperHallEngine {
     isHiding: false,
     hidingSpot: null as HidingSpot | null,
     preHidePos: { x: 100, y: 300 },
+    // Smooth animation blend weights
+    walkBlend: 0,
+    runBlend: 0,
+    crouchBlend: 0,
+    hideBlend: 0,
+    flashlightBlend: 1,
+    hurtTimer: 0,
+    hurtDirAngle: 0,
   };
 
   // Difficulty & Level 3 Hospital Monster
@@ -236,6 +255,12 @@ export class WhisperHallEngine {
     investigateReason: 'footsteps',
     sawPlayerHide: false,
     stridePhase: 0,
+    chaseBlend: 0,
+    investigateBlend: 0,
+    searchBlend: 0,
+    attackTimer: 0,
+    attackAngle: 0,
+    recoilTimer: 0,
   };
 
   // Input state
@@ -368,6 +393,7 @@ export class WhisperHallEngine {
     this.player.stamina = 100;
     this.player.maxStamina = 100;
     this.player.isSprinting = false;
+    this.player.isCrouching = false;
     this.player.isExhausted = false;
     this.player.adrenalineTimer = 0;
     this.player.regenTimer = 0;
@@ -382,6 +408,13 @@ export class WhisperHallEngine {
     this.player.isHiding = false;
     this.player.hidingSpot = null;
     this.player.preHidePos = { ...this.level.playerStart };
+    this.player.walkBlend = 0;
+    this.player.runBlend = 0;
+    this.player.crouchBlend = 0;
+    this.player.hideBlend = 0;
+    this.player.flashlightBlend = 1;
+    this.player.hurtTimer = 0;
+    this.player.hurtDirAngle = 0;
     this.touchSprinting = false;
 
     if (this.level.hospitalMonster) {
@@ -408,6 +441,12 @@ export class WhisperHallEngine {
         investigateReason: 'footsteps',
         sawPlayerHide: false,
         stridePhase: 0,
+        chaseBlend: 0,
+        investigateBlend: 0,
+        searchBlend: 0,
+        attackTimer: 0,
+        attackAngle: 0,
+        recoilTimer: 0,
       };
     } else {
       this.monster.active = false;
@@ -484,6 +523,10 @@ export class WhisperHallEngine {
         alertCooldown: 0,
         stuckTimer: 0,
         lastPos: { x: mb.x, y: mb.y },
+        stridePhase: Math.random() * Math.PI * 2,
+        alertBlend: 0,
+        attackTimer: 0,
+        stunBlend: 0,
       });
     }
     this.initParticles();
@@ -551,6 +594,15 @@ export class WhisperHallEngine {
       'sound',
       'Your flashlight click echoed in the hall...'
     );
+    this.emitHudSnapshot();
+  }
+
+  public toggleCrouch(): void {
+    if (!this.running || this.paused || this.player.isHiding) return;
+    this.player.isCrouching = !this.player.isCrouching;
+    if (this.player.isCrouching) {
+      this.player.isSprinting = false;
+    }
     this.emitHudSnapshot();
   }
 
@@ -1540,10 +1592,26 @@ export class WhisperHallEngine {
   }
 
   private updatePlayer(dt: number): void {
+    const smoothLerp = (current: number, target: number, rate: number) =>
+      current + (target - current) * (1 - Math.exp(-rate * dt));
+
+    if (this.player.hurtTimer > 0) {
+      this.player.hurtTimer = Math.max(0, this.player.hurtTimer - dt);
+    }
+
+    // Smoothly blend flashlight grip posture & crouch posture even while transitioning
+    const wantFlashlightPose =
+      this.player.flashlightOn && !this.player.isHiding && this.player.flashlightBattery > 0.2 ? 1 : 0;
+    this.player.flashlightBlend = smoothLerp(this.player.flashlightBlend, wantFlashlightPose, 12);
+    this.player.hideBlend = smoothLerp(this.player.hideBlend, this.player.isHiding ? 1 : 0, 11);
+
     if (this.player.isHiding) {
       this.player.vx = 0;
       this.player.vy = 0;
       this.player.isSprinting = false;
+      this.player.walkBlend = smoothLerp(this.player.walkBlend, 0, 12);
+      this.player.runBlend = smoothLerp(this.player.runBlend, 0, 14);
+      this.player.crouchBlend = smoothLerp(this.player.crouchBlend, 1, 10);
       this.player.stamina = Math.min(
         this.player.maxStamina,
         this.player.stamina + 28 * dt
@@ -1579,6 +1647,11 @@ export class WhisperHallEngine {
       isMovingInput &&
       (!this.player.isExhausted || hasAdrenaline) &&
       (this.player.stamina > 0.5 || hasAdrenaline);
+
+    // Sprinting automatically stands the player out of crouch
+    if (canSprint && this.player.isCrouching) {
+      this.player.isCrouching = false;
+    }
 
     this.player.isSprinting = canSprint;
 
@@ -1620,7 +1693,11 @@ export class WhisperHallEngine {
 
     const hurtSlow =
       this.player.health <= 25 && !hasAdrenaline ? 0.88 : 1.0;
-    const baseWalk = this.player.isExhausted && wantsSprint ? 150 : 176;
+    const baseWalk = this.player.isCrouching
+      ? 114
+      : this.player.isExhausted && wantsSprint
+        ? 150
+        : 176;
     const sprintSpeed = hasAdrenaline ? 282 : 254;
     const speed = (canSprint ? sprintSpeed : baseWalk) * hurtSlow;
 
@@ -1650,29 +1727,47 @@ export class WhisperHallEngine {
     );
 
     const movedDist = Math.hypot(this.player.x - prevX, this.player.y - prevY);
+    const actualSpeed = movedDist / Math.max(0.001, dt);
+
+    // Smooth locomotion animation blend updates
+    const walkNorm = Math.min(1, actualSpeed / 160);
+    const runNorm = canSprint ? Math.min(1, actualSpeed / 225) : 0;
+    this.player.walkBlend = smoothLerp(this.player.walkBlend, walkNorm, 11);
+    this.player.runBlend = smoothLerp(this.player.runBlend, runNorm, 10);
+    this.player.crouchBlend = smoothLerp(
+      this.player.crouchBlend,
+      this.player.isCrouching ? 1 : 0,
+      11
+    );
+
     if (movedDist > 0.25) {
-      this.player.stridePhase += movedDist * (canSprint ? 0.16 : 0.14);
+      const strideRate = canSprint ? 0.165 : this.player.isCrouching ? 0.125 : 0.14;
+      this.player.stridePhase += movedDist * strideRate;
       this.player.stepDistance += movedDist;
-      const stepInterval = canSprint ? 36 : 46;
+      const stepInterval = canSprint ? 36 : this.player.isCrouching ? 54 : 46;
       if (this.player.stepDistance >= stepInterval) {
         this.player.stepDistance = 0;
         const inPuddle = this.isPlayerInPuddle();
         this.audio.playFootstep(inPuddle, canSprint);
 
-        // Emit footstep noise (sprinting & puddles carry significantly farther than quiet walking)
+        // Crouching makes footsteps much quieter; sprinting & puddles carry far
         const noiseRange = canSprint
           ? inPuddle
             ? 515
             : 415
-          : inPuddle
-            ? 285
-            : 185;
+          : this.player.isCrouching
+            ? inPuddle
+              ? 155
+              : 92
+            : inPuddle
+              ? 285
+              : 185;
         this.emitAcousticEvent(
           this.player.x,
           this.player.y,
           noiseRange,
           'footsteps',
-          inPuddle
+          inPuddle && !this.player.isCrouching
             ? 'Your splash echoed down the corridor!'
             : canSprint
               ? 'Heavy sprinting footsteps alerted nearby ears...'
@@ -2612,6 +2707,14 @@ export class WhisperHallEngine {
 
     if (m.growlCooldown > 0) m.growlCooldown -= dt;
     if (m.spotAlertCooldown > 0) m.spotAlertCooldown -= dt;
+    if (m.attackTimer > 0) m.attackTimer = Math.max(0, m.attackTimer - dt);
+    if (m.recoilTimer > 0) m.recoilTimer = Math.max(0, m.recoilTimer - dt);
+
+    // Smooth animation state blend transitions
+    const animLerp = 1 - Math.exp(-8 * dt);
+    m.chaseBlend += ((m.state === 'CHASE' ? 1 : 0) - m.chaseBlend) * animLerp;
+    m.investigateBlend += ((m.state === 'INVESTIGATE' ? 1 : 0) - m.investigateBlend) * animLerp;
+    m.searchBlend += ((m.state === 'SEARCH_HIDING' ? 1 : 0) - m.searchBlend) * animLerp;
 
     const dxP = this.player.x - m.x;
     const dyP = this.player.y - m.y;
@@ -2751,6 +2854,9 @@ export class WhisperHallEngine {
         m.sawPlayerHide = false;
         m.searchTargets = [];
         m.state = 'CHASE';
+        m.attackTimer = 0.45;
+        m.attackAngle = Math.atan2(this.player.y - m.y, this.player.x - m.x);
+        this.player.hurtDirAngle = m.attackAngle;
         this.applyDamage(
           Math.round(diff.damage * 1.15),
           'The Stalker tore open your hiding spot!'
@@ -2841,9 +2947,23 @@ export class WhisperHallEngine {
       m.stridePhase += speed * dt * 0.085;
     }
 
+    // Subtle light-flinch recoil when HIGH-beam shines directly in monster eyes at close range
+    if (
+      beamHitOnMonster > 0.65 &&
+      this.player.flashlightBrightness === 'HIGH' &&
+      distP < 185 &&
+      m.recoilTimer <= 0 &&
+      Math.sin(this.elapsedTime * 2) > 0.92
+    ) {
+      m.recoilTimer = 0.28;
+    }
+
     // Contact attack when player is not hidden
     if (!this.player.isHiding && distP < this.player.radius + m.radius - 2) {
       if (this.player.invulnTimer <= 0) {
+        m.attackTimer = 0.48;
+        m.attackAngle = Math.atan2(this.player.y - m.y, this.player.x - m.x);
+        this.player.hurtDirAngle = m.attackAngle;
         this.applyDamage(diff.damage, 'Slashed by the Hospital Shadow Creature!');
         if (distP > 0.01) {
           this.player.x += ((this.player.x - m.x) / distP) * 32;
@@ -2906,12 +3026,22 @@ export class WhisperHallEngine {
           alertCooldown: 0,
           stuckTimer: 0,
           lastPos: { x: mb.x, y: mb.y },
+          stridePhase: Math.random() * Math.PI * 2,
+          alertBlend: 0,
+          attackTimer: 0,
+          stunBlend: 0,
         };
         this.blockerAI.set(mb.id, ai);
       }
       if (ai.alertCooldown > 0) ai.alertCooldown -= dt;
+      if (ai.attackTimer > 0) ai.attackTimer = Math.max(0, ai.attackTimer - dt);
+      const mbAnimLerp = 1 - Math.exp(-9 * dt);
+      ai.alertBlend += ((ai.state !== 'PATROL' ? 1 : 0) - ai.alertBlend) * mbAnimLerp;
+      ai.stunBlend += (0 - ai.stunBlend) * mbAnimLerp;
 
       const effSpeed = mb.speed * diff.blockerMult * this.directorState.blockerSpeedFactor;
+      const beforeX = mb.x;
+      const beforeY = mb.y;
 
       if (ai.state === 'INVESTIGATE') {
         const dx = ai.targetPos.x - mb.x;
@@ -3003,6 +3133,9 @@ export class WhisperHallEngine {
         }
       }
 
+      const movedMb = Math.hypot(mb.x - beforeX, mb.y - beforeY);
+      ai.stridePhase += movedMb * 0.1 + dt * (ai.state === 'PATROL' ? 2.2 : 4.0);
+
       const distToPlayer = Math.hypot(this.player.x - mb.x, this.player.y - mb.y);
       if (distToPlayer < nearestDist) {
         nearestDist = distToPlayer;
@@ -3011,6 +3144,8 @@ export class WhisperHallEngine {
 
       if (distToPlayer < this.player.radius + mb.radius - 3) {
         if (this.player.invulnTimer <= 0) {
+          ai.attackTimer = 0.42;
+          this.player.hurtDirAngle = Math.atan2(this.player.y - mb.y, this.player.x - mb.x);
           const scaledDamage = Math.round(mb.damage * (diff.damage / 30));
           this.applyDamage(scaledDamage, 'Struck by a corridor shadow blocker!');
           if (distToPlayer > 0.01) {
@@ -3046,6 +3181,7 @@ export class WhisperHallEngine {
     this.player.health = Math.max(0, this.player.health - amount);
     this.player.invulnTimer = 1.15;
     this.player.damageFlash = 1;
+    this.player.hurtTimer = 0.45;
     this.shakeIntensity = 9;
     this.statusBanner = bannerText;
     this.statusBannerTimer = 2.8;
@@ -3715,6 +3851,7 @@ export class WhisperHallEngine {
       stamina: Math.round(this.player.stamina),
       maxStamina: this.player.maxStamina,
       isSprinting: this.player.isSprinting,
+      isCrouching: this.player.isCrouching,
       isExhausted: this.player.isExhausted,
       adrenalineRemaining: Math.ceil(this.player.adrenalineTimer),
       regenRemaining: Math.ceil(this.player.regenTimer),
@@ -3795,7 +3932,7 @@ export class WhisperHallEngine {
     this.renderShadows(ctx);
     this.renderMovingBlockers(ctx);
     this.renderHospitalMonster(ctx);
-    if (!this.player.isHiding) {
+    if (!this.player.isHiding || this.player.hideBlend < 0.96) {
       this.renderPlayer(ctx);
     }
     this.renderFogAndDust(ctx);
@@ -4067,6 +4204,7 @@ export class WhisperHallEngine {
     for (const h of this.level.hidingSpots) {
       ctx.save();
       const isActive = this.player.hidingSpot?.id === h.id;
+      const hideAmt = isActive ? this.player.hideBlend : 0;
       ctx.fillStyle = h.kind === 'cabinet' ? '#1c2633' : '#1e2c3a';
       ctx.fillRect(h.x, h.y, h.w, h.h);
       ctx.strokeStyle = isActive ? '#38bdf8' : '#64748b';
@@ -4074,16 +4212,36 @@ export class WhisperHallEngine {
       ctx.strokeRect(h.x, h.y, h.w, h.h);
 
       if (h.kind === 'cabinet') {
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.32)';
+        // Animated locker doors swinging closed as player tucks inside
+        const openSwing = isActive ? (1 - hideAmt) * 7 : 0;
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.36)';
         ctx.beginPath();
-        ctx.moveTo(h.x + h.w / 2, h.y + 4);
-        ctx.lineTo(h.x + h.w / 2, h.y + h.h - 4);
+        ctx.moveTo(h.x + h.w / 2 - openSwing, h.y + 4);
+        ctx.lineTo(h.x + h.w / 2 - openSwing, h.y + h.h - 4);
+        ctx.moveTo(h.x + h.w / 2 + openSwing, h.y + 4);
+        ctx.lineTo(h.x + h.w / 2 + openSwing, h.y + h.h - 4);
         ctx.stroke();
+
+        if (isActive && hideAmt > 0.35) {
+          const breath = 0.5 + 0.5 * Math.sin(this.elapsedTime * 3.1);
+          ctx.fillStyle = `rgba(125, 211, 252, ${0.14 + breath * 0.14})`;
+          ctx.beginPath();
+          ctx.arc(h.x + h.w / 2, h.y + h.h / 2, 5 + breath * 1.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       } else {
-        // Curtained bed outline
-        ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+        // Curtained bed outline + curtain breathing sway when player hides
+        const sway = isActive ? Math.sin(this.elapsedTime * 3.4) * 1.8 * hideAmt : 0;
+        ctx.strokeStyle = isActive ? 'rgba(56, 189, 248, 0.55)' : 'rgba(125, 211, 252, 0.35)';
         ctx.setLineDash([4, 3]);
-        ctx.strokeRect(h.x + 4, h.y + 4, h.w - 8, h.h - 8);
+        ctx.strokeRect(h.x + 4 + sway * 0.3, h.y + 4, h.w - 8, h.h - 8);
+        if (isActive && hideAmt > 0.35) {
+          ctx.setLineDash([]);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+          ctx.beginPath();
+          ctx.ellipse(h.x + h.w / 2, h.y + h.h / 2, 10, 7, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
@@ -4899,20 +5057,31 @@ export class WhisperHallEngine {
     for (const mb of this.level.movingBlockers) {
       const ai = this.blockerAI.get(mb.id);
       const aiState = ai?.state ?? 'PATROL';
+      const alertBlend = stunned ? 0 : ai?.alertBlend ?? 0;
+      const stridePhase = ai?.stridePhase ?? this.elapsedTime * 2.5;
+      const attackProgress = ai && ai.attackTimer > 0 ? ai.attackTimer / 0.42 : 0;
       const isAlerted = !stunned && aiState !== 'PATROL';
 
+      const lungeDist = attackProgress > 0 ? Math.sin(attackProgress * Math.PI) * 11 : 0;
+      const stunJitterX = stunned ? Math.sin(this.elapsedTime * 48 + mb.x) * 2.4 : 0;
+      const stunJitterY = stunned ? Math.cos(this.elapsedTime * 52 + mb.y) * 2.4 : 0;
+      const facing = ai?.angle ?? 0;
+
       ctx.save();
-      ctx.translate(mb.x, mb.y);
+      ctx.translate(
+        mb.x + Math.cos(facing) * lungeDist + stunJitterX,
+        mb.y + Math.sin(facing) * lungeDist + stunJitterY
+      );
 
-      const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * 5.2 + mb.x);
+      const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * (5.2 + alertBlend * 4) + mb.x);
 
-      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + (isAlerted ? 28 : 22));
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + 22 + alertBlend * 8);
       aura.addColorStop(
         0,
         stunned
-          ? `rgba(56, 189, 248, ${0.42 * pulse})`
+          ? `rgba(56, 189, 248, ${0.44 * pulse})`
           : isAlerted
-            ? `rgba(245, 158, 11, ${0.5 * pulse})`
+            ? `rgba(245, 158, 11, ${0.52 * pulse})`
             : `rgba(220, 38, 38, ${0.45 * pulse})`
       );
       aura.addColorStop(
@@ -4925,12 +5094,43 @@ export class WhisperHallEngine {
       );
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(0, 0, mb.radius + (isAlerted ? 28 : 22), 0, Math.PI * 2);
+      ctx.arc(0, 0, mb.radius + 22 + alertBlend * 8, 0, Math.PI * 2);
       ctx.fill();
 
-      // Rotate toward facing angle for hearing/search visual clarity
-      ctx.rotate((ai?.angle ?? 0) + Math.PI / 2);
+      // Rotate toward facing angle for directional clarity
+      ctx.rotate(facing + Math.PI / 2);
 
+      // Undulating patrol/chase cloak tendrils & claw arms
+      const stepSway = Math.sin(stridePhase) * (3 + alertBlend * 3.5);
+      const armReach = alertBlend * 7 + attackProgress * 10;
+      ctx.strokeStyle = stunned ? 'rgba(56, 189, 248, 0.55)' : 'rgba(10, 12, 18, 0.85)';
+      ctx.lineCap = 'round';
+      ctx.lineWidth = 3.5;
+      for (const side of [-1, 1] as const) {
+        ctx.beginPath();
+        ctx.moveTo(side * (mb.radius * 0.65), 0);
+        ctx.lineTo(
+          side * (mb.radius * 0.8 + 4),
+          -mb.radius * 0.5 - armReach + side * stepSway * 0.45
+        );
+        ctx.stroke();
+
+        // Trailing rear shadow wisps
+        ctx.beginPath();
+        ctx.moveTo(side * 6, mb.radius * 0.6);
+        ctx.quadraticCurveTo(
+          side * 9 + stepSway * 0.4,
+          mb.radius * 1.1,
+          side * 5 - stepSway * 0.3,
+          mb.radius * 1.45
+        );
+        ctx.stroke();
+      }
+
+      // Main silhouette body with forward chase compression
+      const leanScale = 1 + alertBlend * 0.1 + attackProgress * 0.14;
+      ctx.save();
+      ctx.scale(1 / Math.sqrt(leanScale), leanScale);
       ctx.fillStyle = '#090b10';
       ctx.beginPath();
       ctx.arc(0, 0, mb.radius, 0, Math.PI * 2);
@@ -4938,19 +5138,39 @@ export class WhisperHallEngine {
 
       ctx.strokeStyle = stunned
         ? '#38bdf8'
-        : isAlerted
-          ? '#f59e0b'
-          : mb.kind === 'gate'
-            ? '#f87171'
-            : '#dc2626';
-      ctx.lineWidth = isAlerted ? 2.4 : 2;
+        : attackProgress > 0
+          ? '#fef2f2'
+          : isAlerted
+            ? '#f59e0b'
+            : mb.kind === 'gate'
+              ? '#f87171'
+              : '#dc2626';
+      ctx.lineWidth = isAlerted || attackProgress > 0 ? 2.4 : 2;
       ctx.stroke();
+      ctx.restore();
 
-      ctx.fillStyle = stunned ? '#7dd3fc' : isAlerted ? '#fde68a' : '#fca5a5';
+      // Scanning eyes & electrical stun flicker
+      const eyeOffset = isAlerted ? Math.sin(this.elapsedTime * 6 + mb.y) * 1.4 : 0;
+      ctx.fillStyle = stunned
+        ? Math.sin(this.elapsedTime * 30) > 0
+          ? '#e0f2fe'
+          : '#38bdf8'
+        : isAlerted
+          ? '#fde68a'
+          : '#fca5a5';
       ctx.beginPath();
-      ctx.arc(-5, -5, 2.5, 0, Math.PI * 2);
-      ctx.arc(5, -5, 2.5, 0, Math.PI * 2);
+      ctx.arc(-5 + eyeOffset, -5, 2.5, 0, Math.PI * 2);
+      ctx.arc(5 + eyeOffset, -5, 2.5, 0, Math.PI * 2);
       ctx.fill();
+
+      // Crimson attack swipe arc
+      if (attackProgress > 0) {
+        ctx.strokeStyle = `rgba(248, 113, 113, ${attackProgress * 0.9})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, -4, mb.radius + 11, -Math.PI * 0.82, -Math.PI * 0.18);
+        ctx.stroke();
+      }
 
       ctx.restore();
     }
@@ -4959,52 +5179,68 @@ export class WhisperHallEngine {
   private renderHospitalMonster(ctx: CanvasRenderingContext2D): void {
     if (!this.monster.active) return;
     const m = this.monster;
+    const attackNorm = m.attackTimer > 0 ? m.attackTimer / 0.48 : 0;
+    const recoilNorm = m.recoilTimer > 0 ? m.recoilTimer / 0.28 : 0;
+    const lungeDist =
+      (attackNorm > 0 ? Math.sin(attackNorm * Math.PI) * 16 : 0) -
+      (recoilNorm > 0 ? Math.sin(recoilNorm * Math.PI) * 7 : 0);
+
     ctx.save();
-    ctx.translate(m.x, m.y);
-    ctx.rotate(m.angle);
+    ctx.translate(
+      m.x + Math.cos(m.angle) * lungeDist,
+      m.y + Math.sin(m.angle) * lungeDist
+    );
+    ctx.rotate(m.angle + (recoilNorm > 0 ? Math.sin(recoilNorm * 18) * 0.12 : 0));
 
-    const isChasing = m.state === 'CHASE';
-    const isInvestigating = m.state === 'INVESTIGATE';
-    const isSearching = m.state === 'SEARCH_HIDING';
-
-    const sway = Math.sin(m.stridePhase) * 6;
-    const reach = isChasing ? 9 : isSearching ? 7 : 3;
-    const breathe = 1 + Math.sin(this.elapsedTime * (isChasing ? 7.5 : 3.2)) * 0.06;
+    const chase = m.chaseBlend;
+    const alert = Math.max(m.investigateBlend, m.searchBlend);
+    const sway = Math.sin(m.stridePhase) * (4.2 + chase * 4.5 + alert * 1.6);
+    const reach = 2.5 + chase * 8.5 + alert * 3.5 + attackNorm * 13;
+    const breathe =
+      1 + Math.sin(this.elapsedTime * (3.2 + chase * 4.6)) * (0.045 + chase * 0.035);
 
     // Alert-reactive dark shadow aura
-    const aura = ctx.createRadialGradient(0, 0, 5, 0, 0, 54);
+    const aura = ctx.createRadialGradient(0, 0, 5, 0, 0, 54 + chase * 12);
     aura.addColorStop(
       0,
-      isChasing
-        ? 'rgba(220, 38, 38, 0.58)'
-        : isInvestigating || isSearching
-          ? 'rgba(217, 119, 6, 0.42)'
+      attackNorm > 0 || chase > 0.45
+        ? `rgba(220, 38, 38, ${0.35 + chase * 0.26 + attackNorm * 0.2})`
+        : alert > 0.35
+          ? `rgba(217, 119, 6, ${0.32 + alert * 0.14})`
           : 'rgba(127, 29, 29, 0.30)'
     );
     aura.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = aura;
     ctx.beginPath();
-    ctx.arc(0, 0, 54, 0, Math.PI * 2);
+    ctx.arc(0, 0, 54 + chase * 12, 0, Math.PI * 2);
     ctx.fill();
 
-    // Trailing shadow smoke tendrils
+    // Trailing shadow smoke tendrils (longer & more agitated during chase)
     ctx.strokeStyle = 'rgba(4, 6, 12, 0.85)';
     ctx.lineCap = 'round';
     for (let t = -1; t <= 1; t++) {
-      const wave = Math.sin(this.elapsedTime * 5 + t * 1.7 + m.stridePhase * 0.5) * 6;
+      const wave =
+        Math.sin(this.elapsedTime * (4.5 + chase * 4) + t * 1.7 + m.stridePhase * 0.5) *
+        (5 + chase * 4);
       ctx.lineWidth = 4 - Math.abs(t);
       ctx.beginPath();
       ctx.moveTo(-12, t * 7);
-      ctx.quadraticCurveTo(-24, t * 9 + wave, -36 - (isChasing ? 8 : 0), t * 5 - wave * 0.6);
+      ctx.quadraticCurveTo(
+        -24,
+        t * 9 + wave,
+        -35 - chase * 11,
+        t * 5 - wave * 0.6
+      );
       ctx.stroke();
     }
 
-    // Articulated upper + forearm + clawed fingers (left & right out of phase)
+    // Articulated upper + forearm + clawed fingers (left & right out of phase + attack slash sweep)
+    const slashSwing = attackNorm > 0 ? Math.sin(attackNorm * Math.PI) * 14 : 0;
     const drawClawedArm = (side: -1 | 1, phaseOffset: number) => {
       const elbowX = 11 + phaseOffset * 0.45 + reach * 0.4;
       const elbowY = side * (16 + Math.abs(phaseOffset) * 0.25);
       const handX = 24 + phaseOffset * 0.75 + reach;
-      const handY = side * (13 - phaseOffset * 0.2);
+      const handY = side * (13 - phaseOffset * 0.2) - side * slashSwing * 0.65;
 
       ctx.strokeStyle = '#06080f';
       ctx.lineWidth = 5;
@@ -5015,53 +5251,78 @@ export class WhisperHallEngine {
       ctx.stroke();
 
       // Long shadow claws
-      ctx.strokeStyle = isChasing ? '#991b1b' : '#334155';
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle =
+        attackNorm > 0
+          ? '#fca5a5'
+          : chase > 0.5
+            ? '#b91c1c'
+            : alert > 0.4
+              ? '#b45309'
+              : '#334155';
+      ctx.lineWidth = attackNorm > 0 ? 2.1 : 1.6;
       ctx.beginPath();
       ctx.moveTo(handX, handY);
-      ctx.lineTo(handX + 8, handY - side * 2);
+      ctx.lineTo(handX + 8 + chase * 2, handY - side * 2);
       ctx.moveTo(handX, handY);
-      ctx.lineTo(handX + 9, handY + side * 2);
+      ctx.lineTo(handX + 9 + chase * 3, handY + side * 2);
       ctx.moveTo(handX, handY);
-      ctx.lineTo(handX + 7, handY + side * 5);
+      ctx.lineTo(handX + 7 + chase * 2, handY + side * 5);
       ctx.stroke();
     };
     drawClawedArm(-1, sway);
     drawClawedArm(1, -sway);
 
-    // Hunched shadow torso
+    // Sweeping slash arc visual when monster strikes
+    if (attackNorm > 0) {
+      ctx.strokeStyle = `rgba(248, 113, 113, ${attackNorm * 0.92})`;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(14, 0, 29, -0.95, 0.95);
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(254, 226, 226, ${attackNorm * 0.7})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(18, 0, 24, -0.75, 0.75);
+      ctx.stroke();
+    }
+
+    // Hunched shadow torso (tighter predator hunch when chasing)
     ctx.save();
-    ctx.scale(breathe, 1 / breathe);
-    ctx.fillStyle = '#05070c';
+    ctx.scale(breathe * (1 + chase * 0.08), (1 / breathe) * (1 - chase * 0.06));
+    ctx.fillStyle = recoilNorm > 0.35 ? '#1f1014' : '#05070c';
     ctx.beginPath();
     ctx.ellipse(-2, 0, 19, 15, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = isChasing
-      ? '#ef4444'
-      : isSearching || isInvestigating
-        ? '#f59e0b'
-        : '#7f1d1d';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle =
+      attackNorm > 0 || chase > 0.55
+        ? '#ef4444'
+        : alert > 0.4
+          ? '#f59e0b'
+          : '#7f1d1d';
+    ctx.lineWidth = 1.8 + chase * 0.5;
     ctx.stroke();
     ctx.restore();
 
     // Articulated scanning head & glowing eyes
     ctx.save();
-    ctx.translate(6, 0);
+    ctx.translate(6 + chase * 2.5, 0);
     ctx.rotate(m.headOffset);
     ctx.fillStyle = '#070a12';
     ctx.beginPath();
     ctx.ellipse(4, 0, 10, 8.5, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.fillStyle = isChasing
-      ? '#fecaca'
-      : isSearching || isInvestigating
-        ? '#fde68a'
-        : '#ef4444';
+    ctx.fillStyle =
+      attackNorm > 0
+        ? '#ffffff'
+        : chase > 0.5
+          ? '#fecaca'
+          : alert > 0.4
+            ? '#fde68a'
+            : '#ef4444';
     ctx.beginPath();
-    ctx.arc(8, -4.2, 2.7, 0, Math.PI * 2);
-    ctx.arc(8, 4.2, 2.7, 0, Math.PI * 2);
+    ctx.arc(8, -4.2, 2.7 + chase * 0.6, 0, Math.PI * 2);
+    ctx.arc(8, 4.2, 2.7 + chase * 0.6, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -5070,26 +5331,118 @@ export class WhisperHallEngine {
 
   private renderPlayer(ctx: CanvasRenderingContext2D): void {
     const p = this.player;
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.angle);
+    const hideScale = Math.max(0.45, 1 - p.hideBlend * 0.55);
+    const crouch = p.crouchBlend;
+    const run = p.runBlend;
+    const walk = p.walkBlend;
+    const lightRaise = p.flashlightBlend;
+    const hurtNorm = p.hurtTimer > 0 ? p.hurtTimer / 0.45 : 0;
 
-    if (p.invulnTimer > 0 && Math.floor(p.invulnTimer * 14) % 2 === 0) {
-      ctx.globalAlpha = 0.5;
+    // Damage knockback recoil offset in world coordinates before local rotation
+    const hurtRecoil = hurtNorm > 0 ? Math.sin(hurtNorm * Math.PI) * 5.5 : 0;
+    const drawX = p.x + Math.cos(p.hurtDirAngle) * hurtRecoil;
+    const drawY = p.y + Math.sin(p.hurtDirAngle) * hurtRecoil;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    // Damage hit flash ring around player
+    if (hurtNorm > 0.05) {
+      ctx.strokeStyle = `rgba(248, 113, 113, ${hurtNorm * 0.72})`;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius + (1 - hurtNorm) * 14, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
-    const stride = Math.sin(p.stridePhase) * 3.2;
+    ctx.rotate(p.angle + (hurtNorm > 0 ? Math.sin(hurtNorm * 22) * 0.18 : 0));
+    ctx.scale(hideScale, hideScale);
 
-    ctx.fillStyle = '#334155';
+    if (p.hideBlend > 0.05) {
+      ctx.globalAlpha = Math.max(0.15, 1 - p.hideBlend * 0.85);
+    } else if (p.invulnTimer > 0 && Math.floor(p.invulnTimer * 14) % 2 === 0) {
+      ctx.globalAlpha = 0.52;
+    }
+
+    const activeMove = Math.max(walk, run);
+    const strideLen = (4.2 + run * 4.5 - crouch * 1.4) * activeMove;
+    const leftStep = Math.sin(p.stridePhase) * strideLen;
+    const rightStep = -leftStep;
+    const shoulderTwist = Math.sin(p.stridePhase) * (0.08 + run * 0.1) * activeMove;
+    const idleBreath = Math.sin(this.elapsedTime * 2.6) * 0.45;
+
+    // 1. Dynamic ground contact shadow
+    ctx.fillStyle = 'rgba(2, 4, 9, 0.48)';
     ctx.beginPath();
-    ctx.ellipse(0, stride * 0.25, 11, 14, 0, 0, Math.PI * 2);
+    ctx.ellipse(-1, 2, 13 + run * 3 - crouch * 1.5, 15 - crouch * 2, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#94a3b8';
-    ctx.lineWidth = 1.5;
+
+    // 2. Articulated alternating boots/feet
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    // Left boot
+    ctx.beginPath();
+    ctx.ellipse(2 + leftStep, -6.5 + crouch * 1.1, 4.5, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // Right boot
+    ctx.beginPath();
+    ctx.ellipse(2 + rightStep, 6.5 - crouch * 1.1, 4.5, 2.7, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.stroke();
 
+    // 3. Torso / Coat with crouch compression & sprint forward lean
+    const torsoScaleX = 1 + run * 0.1 - crouch * 0.14;
+    const torsoScaleY = 1 - run * 0.08 - crouch * 0.12;
+    ctx.save();
+    ctx.rotate(shoulderTwist);
+    ctx.scale(torsoScaleX, torsoScaleY);
+    ctx.fillStyle = hurtNorm > 0.45 ? '#5b2833' : '#334155';
+    ctx.beginPath();
+    ctx.ellipse(run * 1.5 - crouch * 1.2, idleBreath * 0.25, 10.5, 13.8, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = crouch > 0.5 ? '#7dd3fc' : '#94a3b8';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. Left balancing arm (swings opposite feet when walking/running; tucks when crouching)
+    const leftArmSwing = -leftStep * 0.85 * (1 - crouch * 0.4);
+    ctx.strokeStyle = '#475569';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 4.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -10.5 + crouch * 1.2);
+    ctx.lineTo(5 + leftArmSwing, -11.5 + crouch * 2.2);
+    ctx.stroke();
     ctx.fillStyle = '#cbd5e1';
-    ctx.fillRect(8, 3, 12, 5);
+    ctx.beginPath();
+    ctx.arc(5.5 + leftArmSwing, -11.5 + crouch * 2.2, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 5. Right flashlight-holding arm (smoothly raises into aim vs rests by side)
+    const restX = 3 - leftStep * 0.35;
+    const restY = 11.2 - crouch * 1.5;
+    const aimX = 11.5 - crouch * 1.8 + run * 1.6 + Math.sin(p.stridePhase * 2) * (0.6 + run * 1.2) * activeMove;
+    const aimY = 5.4 - crouch * 1.2;
+    const handX = restX + (aimX - restX) * lightRaise;
+    const handY = restY + (aimY - restY) * lightRaise;
+    const gripAngle = (1 - lightRaise) * 0.55 - crouch * 0.08 * lightRaise;
+
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 4.4;
+    ctx.beginPath();
+    ctx.moveTo(1, 10 - crouch * 1.4);
+    ctx.lineTo(handX, handY);
+    ctx.stroke();
+
+    // Flashlight barrel + glowing lens in right hand
+    ctx.save();
+    ctx.translate(handX, handY);
+    ctx.rotate(gripAngle);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(-1, -2.3, 11.5, 4.6);
     const beamState = this.evaluateFlashlightBeam();
     ctx.fillStyle = !beamState.active
       ? '#475569'
@@ -5098,12 +5451,19 @@ export class WhisperHallEngine {
         : this.player.flashlightBrightness === 'HIGH'
           ? '#f8fafc'
           : '#fef08a';
-    ctx.fillRect(19, 3.5, 3, 4);
+    ctx.fillRect(9.5, -1.9, 3, 3.8);
+    ctx.restore();
 
+    // 6. Head & hood collar (tucked forward slightly when crouching or sprinting)
+    const headX = 1.2 + run * 2.2 + crouch * 1.8 - hurtNorm * 1.8;
+    const headRadius = 7.4 - crouch * 0.5;
     ctx.fillStyle = '#cbd5e1';
     ctx.beginPath();
-    ctx.arc(1, 0, 7.5, 0, Math.PI * 2);
+    ctx.arc(headX, 0, headRadius, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
 
     ctx.restore();
   }
