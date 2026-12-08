@@ -1,17 +1,21 @@
 import { useRef, useState } from 'react';
-import { DoorOpen, Zap } from 'lucide-react';
+import { DoorOpen, FlaskConical, Zap } from 'lucide-react';
 import type { Vec2 } from '../game/types';
 
 interface MobileControlsProps {
   onMoveVector: (vec: Vec2) => void;
   onInteract: () => void;
   onSprintChange?: (sprinting: boolean) => void;
+  onDropDecoy?: () => void;
+  decoyCount?: number;
 }
 
 export function MobileControls({
   onMoveVector,
   onInteract,
   onSprintChange,
+  onDropDecoy,
+  decoyCount = 0,
 }: MobileControlsProps) {
   const padRef = useRef<HTMLDivElement | null>(null);
   const [knobOffset, setKnobOffset] = useState<Vec2>({ x: 0, y: 0 });
@@ -88,8 +92,27 @@ export function MobileControls({
         />
       </div>
 
-      {/* Right Action Cluster: Hold Sprint & Interact */}
+      {/* Right Action Cluster: Drop Decoy, Hold Sprint & Interact */}
       <div className="flex items-end gap-3">
+        {onDropDecoy && (
+          <button
+            type="button"
+            onClick={onDropDecoy}
+            disabled={decoyCount <= 0}
+            aria-label={`Throw Decoy Bottle (${decoyCount} left)`}
+            className={`pointer-events-auto flex h-14 w-14 touch-manipulation flex-col items-center justify-center gap-0.5 rounded-full border shadow-lg backdrop-blur-md transition-transform active:scale-95 ${
+              decoyCount > 0
+                ? 'border-amber-400/70 bg-[#1B1408]/85 text-amber-200'
+                : 'border-slate-700/60 bg-[#0B0E14]/60 text-slate-600'
+            }`}
+          >
+            <FlaskConical className="h-4 w-4" />
+            <span className="font-mono-tabular text-[10px] font-semibold">
+              Q ({decoyCount})
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onPointerDown={(e) => {

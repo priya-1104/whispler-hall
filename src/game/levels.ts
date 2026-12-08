@@ -219,6 +219,16 @@ function createLevel1Training(): LevelConfig {
         collected: false,
       },
     ],
+    decoyPickups: [
+      {
+        id: 'l1-decoy-1',
+        label: 'Empty Glass Bottle (+1 Decoy)',
+        x: 315,
+        y: 485,
+        count: 1,
+        collected: false,
+      },
+    ],
     bloodStains: [
       {
         x: 485,
@@ -529,6 +539,8 @@ function createLevel2Haunted(): LevelConfig {
         kind: 'stalker',
         damage: 25,
         pauseTimer: 0,
+        hearingRange: 285,
+        hearingSensitivity: 1.0,
       },
       {
         id: 'mb-2',
@@ -547,6 +559,8 @@ function createLevel2Haunted(): LevelConfig {
         kind: 'phantom',
         damage: 25,
         pauseTimer: 0,
+        hearingRange: 365,
+        hearingSensitivity: 1.24,
       },
       {
         id: 'mb-3',
@@ -563,6 +577,8 @@ function createLevel2Haunted(): LevelConfig {
         kind: 'stalker',
         damage: 25,
         pauseTimer: 0,
+        hearingRange: 295,
+        hearingSensitivity: 1.04,
       },
       {
         id: 'mb-4',
@@ -579,6 +595,8 @@ function createLevel2Haunted(): LevelConfig {
         kind: 'gate',
         damage: 30,
         pauseTimer: 0,
+        hearingRange: 220,
+        hearingSensitivity: 0.78,
       },
     ],
     shadows: [
@@ -687,6 +705,24 @@ function createLevel2Haunted(): LevelConfig {
         healAmount: 10,
         staminaAmount: 50,
         durationSeconds: 10,
+        collected: false,
+      },
+    ],
+    decoyPickups: [
+      {
+        id: 'l2-decoy-1',
+        label: 'Glass Bottles (+2 Decoys)',
+        x: 345,
+        y: 195,
+        count: 2,
+        collected: false,
+      },
+      {
+        id: 'l2-decoy-2',
+        label: 'Metal Canisters (+2 Decoys)',
+        x: 1315,
+        y: 260,
+        count: 2,
         collected: false,
       },
     ],
@@ -1180,6 +1216,32 @@ function createLevel3Hospital(): LevelConfig {
         healAmount: 42,
         staminaAmount: 15,
         durationSeconds: 14,
+        collected: false,
+      },
+    ],
+    decoyPickups: [
+      {
+        id: 'l3-decoy-1',
+        label: 'Glass Bottles (+2 Decoys)',
+        x: 345,
+        y: 495,
+        count: 2,
+        collected: false,
+      },
+      {
+        id: 'l3-decoy-2',
+        label: 'Surgical Trays (+2 Decoys)',
+        x: 1295,
+        y: 295,
+        count: 2,
+        collected: false,
+      },
+      {
+        id: 'l3-decoy-3',
+        label: 'Metal Canisters (+2 Decoys)',
+        x: 1580,
+        y: 770,
+        count: 2,
         collected: false,
       },
     ],

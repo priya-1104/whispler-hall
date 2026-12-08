@@ -5,6 +5,7 @@ import {
   ArrowUp,
   BatteryCharging,
   Flashlight,
+  FlaskConical,
   Gamepad2,
   Pause,
   RotateCcw,
@@ -27,6 +28,7 @@ interface GameHUDProps {
   onRestart: () => void;
   onToggleTouchControls: () => void;
   onInteract: () => void;
+  onDropDecoy: () => void;
 }
 
 function formatTime(seconds: number): string {
@@ -61,6 +63,7 @@ export function GameHUD({
   onRestart,
   onToggleTouchControls,
   onInteract,
+  onDropDecoy,
 }: GameHUDProps) {
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const staminaPct = Math.max(
@@ -216,6 +219,63 @@ export function GameHUD({
                   }`}
                 >
                   {batteryPct}%
+                </span>
+              </div>
+
+              <span aria-hidden="true" className="text-slate-600">
+                ·
+              </span>
+
+              {/* Acoustic Sound Profile Indicator */}
+              <div
+                className="flex items-center gap-1.5"
+                title="Current Noise Level (Walk quietly or Sprint loud)"
+              >
+                <div className="flex items-end gap-0.5 h-3">
+                  <span
+                    className={`w-1 transition-colors ${
+                      hud.noiseLevel >= 0.2
+                        ? hud.noiseLevel >= 0.65
+                          ? 'h-1.5 bg-amber-400'
+                          : 'h-1.5 bg-sky-400'
+                        : 'h-1 bg-slate-700'
+                    }`}
+                  />
+                  <span
+                    className={`w-1 transition-colors ${
+                      hud.noiseLevel >= 0.45
+                        ? hud.noiseLevel >= 0.65
+                          ? 'h-2.5 bg-amber-400'
+                          : 'h-2.5 bg-sky-400'
+                        : 'h-1 bg-slate-700'
+                    }`}
+                  />
+                  <span
+                    className={`w-1 transition-colors ${
+                      hud.noiseLevel >= 0.72
+                        ? 'h-3 bg-red-400'
+                        : 'h-1 bg-slate-700'
+                    }`}
+                  />
+                </div>
+                <span
+                  className={`font-mono-tabular text-[11px] font-semibold ${
+                    hud.noiseLevel >= 0.72
+                      ? 'text-red-300'
+                      : hud.noiseLevel >= 0.45
+                        ? 'text-amber-300'
+                        : hud.noiseLevel >= 0.2
+                          ? 'text-slate-200'
+                          : 'text-slate-500'
+                  }`}
+                >
+                  {hud.noiseLevel >= 0.72
+                    ? 'Loud'
+                    : hud.noiseLevel >= 0.45
+                      ? 'Audible'
+                      : hud.noiseLevel >= 0.2
+                        ? 'Soft'
+                        : 'Quiet'}
                 </span>
               </div>
 
@@ -420,6 +480,24 @@ export function GameHUD({
           >
             <SunMedium className="h-3.5 w-3.5" />
             <span>{brightnessShort}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onDropDecoy}
+            disabled={hud.decoyCount <= 0}
+            title="Throw Sound Decoy Bottle (Q)"
+            aria-label={`Throw Sound Decoy (${hud.decoyCount} remaining)`}
+            className={`flex h-10 items-center gap-1.5 px-2.5 font-mono-tabular text-[11px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-sky-400 whitespace-nowrap shrink-0 ${
+              hud.decoyCount > 0
+                ? 'text-amber-300 hover:bg-slate-800/80'
+                : 'text-slate-600 cursor-not-allowed'
+            }`}
+          >
+            <FlaskConical className="h-3.5 w-3.5" />
+            <span>
+              ×{hud.decoyCount} <span className="hidden xl:inline text-slate-400">(Q)</span>
+            </span>
           </button>
 
           <button

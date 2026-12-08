@@ -37,9 +37,9 @@ const DIFFICULTY_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { id: 'STORY', label: 'Cautious', hint: 'Slower stalker · Softer hearing' },
-  { id: 'SURVIVAL', label: 'Standard', hint: 'Balanced senses · Checks 2 spots' },
-  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Keen beam sight · Relentless hunt' },
+  { id: 'STORY', label: 'Cautious', hint: 'Slower threats · Softer hearing' },
+  { id: 'SURVIVAL', label: 'Standard', hint: 'Balanced hearing · Checks 2 spots' },
+  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Acute hearing · Relentless search' },
 ];
 
 function formatDifficultyLabel(diff?: DifficultyMode): string {
@@ -259,7 +259,7 @@ export function MenuOverlays({
 
         {/* Quiet Footer */}
         <footer className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/60 px-6 py-3 text-xs text-slate-500 sm:px-10">
-          <span>Controls: WASD / Arrows · Shift Sprint · E Interact/Hide · F Light · B/Wheel Brightness · M Mute · R Restart · ESC Pause</span>
+          <span>Controls: WASD / Arrows · Shift Sprint · E Interact/Hide · Q Throw Decoy · F Light · B/Wheel Brightness · M Mute · R Restart · ESC Pause</span>
           <span>Best experienced with stereo headphones</span>
         </footer>
 
@@ -305,11 +305,11 @@ export function MenuOverlays({
                     2. Beware Mimics, Stalkers & Shadow Creatures
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
-                    In Level 2, avoid crimson mimic whispers and patrolling
-                    blockers. In Level 3 (The Abandoned Hospital), the Hospital
-                    Shadow Creature reacts to loud sprinting footsteps and your
-                    flashlight—manage your stamina, collect bandages, painkillers,
-                    or adrenaline shots, and hide inside cabinets or ward beds (E).
+                    Shadows and the Hospital Stalker react to sound: walking is
+                    quiet, sprinting and splashing carry far, and opening doors
+                    echoes down halls. Watch out for keen-eared Phantom blockers,
+                    throw glass decoys (Q) to lure threats away, and hide inside
+                    cabinets or ward beds (E) when hunted.
                   </p>
                 </div>
 
@@ -324,15 +324,15 @@ export function MenuOverlays({
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">Shift</span>
-                      <span className="ml-2">Sprint (Stamina)</span>
+                      <span className="ml-2">Sprint (Loud Steps)</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">F / B / Wheel</span>
                       <span className="ml-2">Light & Brightness</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
-                      <span className="font-mono-tabular text-sky-300">E</span>
-                      <span className="ml-2">Open / Hide / Take</span>
+                      <span className="font-mono-tabular text-sky-300">E / Q</span>
+                      <span className="ml-2">Interact / Throw Decoy</span>
                     </div>
                     <div className="col-span-2 border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">M / R / ESC</span>

@@ -4,6 +4,7 @@ import type {
   AccessCardItem,
   BatteryPickup,
   CorridorDoor,
+  DecoyItem,
   DifficultyMode,
   FlashlightBrightness,
   HidingSpot,
@@ -12,6 +13,7 @@ import type {
   LevelConfig,
   LevelResult,
   MonsterAlertState,
+  MovingBlocker,
   Obstacle,
   PuzzleModalContext,
   PuzzleStation,
@@ -80,7 +82,53 @@ interface WindowDraft {
   maxAge: number;
 }
 
-type MonsterInvestigateReason = 'footsteps' | 'sound' | 'flashlight' | 'search';
+type MonsterInvestigateReason =
+  | 'footsteps'
+  | 'sound'
+  | 'flashlight'
+  | 'search'
+  | 'door'
+  | 'dropped_object';
+
+interface ThrownDecoy {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  bounced: boolean;
+  triggered: boolean;
+}
+
+interface DroppedDecoyMarker {
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+}
+
+interface SoundWave {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
+  age: number;
+  maxAge: number;
+  rgb: string;
+}
+
+interface BlockerRuntimeState {
+  state: 'PATROL' | 'INVESTIGATE' | 'SEARCH';
+  angle: number;
+  targetPos: Vec2;
+  searchPoints: Vec2[];
+  searchTimer: number;
+  searchPause: number;
+  lastSoundTime: number;
+  alertCooldown: number;
+  stuckTimer: number;
+  lastPos: Vec2;
+}
 
 interface MonsterRuntime {
   active: boolean;
@@ -153,6 +201,7 @@ export class WhisperHallEngine {
     flashlightOn: true,
     flashlightBattery: 100,
     flashlightBrightness: 'MEDIUM' as FlashlightBrightness,
+    decoyCount: 2,
     isHiding: false,
     hidingSpot: null as HidingSpot | null,
     preHidePos: { x: 100, y: 300 },
@@ -251,6 +300,13 @@ export class WhisperHallEngine {
   private cachedAimAngle = 0;
   private cachedBeamStrength = 1;
 
+  // Enemy hearing & decoy acoustic runtime
+  private playerNoiseLevel = 0;
+  private thrownDecoys: ThrownDecoy[] = [];
+  private droppedMarkers: DroppedDecoyMarker[] = [];
+  private soundWaves: SoundWave[] = [];
+  private blockerAI = new Map<string, BlockerRuntimeState>();
+
   constructor(
     canvas: HTMLCanvasElement,
     audio: HorrorAudioEngine,
@@ -301,6 +357,7 @@ export class WhisperHallEngine {
     this.player.flashlightOn = true;
     this.player.flashlightBattery = 100;
     this.player.flashlightBrightness = 'MEDIUM';
+    this.player.decoyCount = levelId === 1 ? 1 : 2;
     this.player.isHiding = false;
     this.player.hidingSpot = null;
     this.player.preHidePos = { ...this.level.playerStart };
@@ -374,6 +431,26 @@ export class WhisperHallEngine {
     this.secondaryBoltTimer = -1;
     this.pendingThunderDelay = -1;
     this.currentEnvTint = 0;
+    this.playerNoiseLevel = 0;
+    this.thrownDecoys = [];
+    this.droppedMarkers = [];
+    this.soundWaves = [];
+    this.blockerAI.clear();
+    for (const mb of this.level.movingBlockers) {
+      const firstWp = mb.waypoints[mb.currentWaypoint] ?? mb.waypoints[0] ?? { x: mb.x, y: mb.y };
+      this.blockerAI.set(mb.id, {
+        state: 'PATROL',
+        angle: Math.atan2(firstWp.y - mb.y, firstWp.x - mb.x),
+        targetPos: { ...firstWp },
+        searchPoints: [],
+        searchTimer: 0,
+        searchPause: 0,
+        lastSoundTime: -10,
+        alertCooldown: 0,
+        stuckTimer: 0,
+        lastPos: { x: mb.x, y: mb.y },
+      });
+    }
     this.initParticles();
     this.updateCamera(1);
     this.emitHudSnapshot();
@@ -675,14 +752,14 @@ export class WhisperHallEngine {
       this.player.hidingSpot = null;
       this.player.flashlightOn = this.player.flashlightBattery > 0.2;
       this.audio.playDoorCreak(false);
-      this.notifyMonsterNoise(this.player.x, this.player.y, 200, 'sound');
+      this.emitAcousticEvent(this.player.x, this.player.y, 260, 'door');
       this.statusBanner = 'Stepped out of hiding.';
       this.statusBannerTimer = 2.0;
       this.emitHudSnapshot();
       return;
     }
 
-    // 2. Collect nearby unlocked access card, key item, or battery pack
+    // 2. Collect nearby unlocked access card, key item, battery pack, recovery, or decoy
     const nearbyCard = this.getNearbyAccessCard();
     if (nearbyCard) {
       this.collectAccessCard(nearbyCard);
@@ -704,6 +781,12 @@ export class WhisperHallEngine {
     const nearbyRecovery = this.getNearbyRecoveryItem();
     if (nearbyRecovery) {
       this.collectRecoveryItem(nearbyRecovery, true);
+      return;
+    }
+
+    const nearbyDecoy = this.getNearbyDecoyItem();
+    if (nearbyDecoy) {
+      this.collectDecoyPickup(nearbyDecoy);
       return;
     }
 
@@ -783,11 +866,11 @@ export class WhisperHallEngine {
             this.player.preHidePos.y
           );
         } else if (this.monster.state !== 'CHASE') {
-          this.notifyMonsterNoise(
+          this.emitAcousticEvent(
             this.player.preHidePos.x,
             this.player.preHidePos.y,
-            195,
-            'sound'
+            240,
+            'door'
           );
         }
       }
@@ -806,11 +889,12 @@ export class WhisperHallEngine {
     const doorCy = door.y + door.h / 2;
     const doorPan = Math.max(-0.95, Math.min(0.95, (doorCx - this.player.x) / 280));
     this.audio.playDoorCreak(door.isTrueExit && !door.isLocked, doorPan);
-    this.notifyMonsterNoise(
+    this.emitAcousticEvent(
       doorCx,
       doorCy,
-      290,
-      'sound'
+      365,
+      'door',
+      'Door noise echoed down the corridor!'
     );
 
     if (door.isTrueExit) {
@@ -876,6 +960,43 @@ export class WhisperHallEngine {
       this.statusBanner = `${door.label} is bolted shut. Follow the faint blue whispers.`;
       this.statusBannerTimer = 3.0;
     }
+    this.emitHudSnapshot();
+  }
+
+  public dropDecoyObject(): void {
+    if (!this.running || this.paused) return;
+    if (this.player.isHiding) {
+      this.statusBanner = 'Cannot throw a decoy while inside hiding!';
+      this.statusBannerTimer = 1.8;
+      this.emitHudSnapshot();
+      return;
+    }
+    if (this.player.decoyCount <= 0) {
+      this.statusBanner = 'No decoy objects left — search wards for glass bottles.';
+      this.statusBannerTimer = 2.1;
+      this.emitHudSnapshot();
+      return;
+    }
+
+    this.audio.init();
+    this.player.decoyCount -= 1;
+
+    const aim = this.player.angle;
+    const spawnDist = 20;
+    const sx = this.player.x + Math.cos(aim) * spawnDist;
+    const sy = this.player.y + Math.sin(aim) * spawnDist;
+    const free = this.isPointFreeForAgent(sx, sy, 6);
+
+    this.thrownDecoys.push({
+      x: free ? sx : this.player.x,
+      y: free ? sy : this.player.y,
+      vx: free ? Math.cos(aim) * 265 : Math.cos(aim) * 60,
+      vy: free ? Math.sin(aim) * 265 : Math.sin(aim) * 60,
+      age: 0,
+      bounced: false,
+      triggered: false,
+    });
+
     this.emitHudSnapshot();
   }
 
@@ -1185,6 +1306,9 @@ export class WhisperHallEngine {
     if (this.activePulseAge > 0) {
       this.activePulseAge = Math.max(0, this.activePulseAge - dt * 0.9);
     }
+    if (this.playerNoiseLevel > 0) {
+      this.playerNoiseLevel = Math.max(0, this.playerNoiseLevel - dt * 0.95);
+    }
 
     // Power outage surges in Level 2 & Level 3
     if (!this.level.singleScreen) {
@@ -1255,6 +1379,8 @@ export class WhisperHallEngine {
     this.updateKeyItems();
     this.updateBatteryPickups();
     this.updateRecoveryItems();
+    this.updateDecoyPickups();
+    this.updateThrownDecoys(dt);
     this.updateSwingingDoors(dt);
     this.updateHospitalEvents(dt);
     if (this.blockerStunTimer > 0) {
@@ -1515,15 +1641,15 @@ export class WhisperHallEngine {
         const inPuddle = this.isPlayerInPuddle();
         this.audio.playFootstep(inPuddle, canSprint);
 
-        // Emit footstep noise to Hospital Shadow Monster (sprinting & puddles carry farther)
+        // Emit footstep noise (sprinting & puddles carry significantly farther than quiet walking)
         const noiseRange = canSprint
           ? inPuddle
-            ? 430
-            : 345
+            ? 515
+            : 415
           : inPuddle
-            ? 315
-            : 215;
-        this.notifyMonsterNoise(
+            ? 285
+            : 185;
+        this.emitAcousticEvent(
           this.player.x,
           this.player.y,
           noiseRange,
@@ -1531,7 +1657,7 @@ export class WhisperHallEngine {
           inPuddle
             ? 'Your splash echoed down the corridor!'
             : canSprint
-              ? 'Heavy sprinting footsteps alerted the hall...'
+              ? 'Heavy sprinting footsteps alerted nearby ears...'
               : undefined
         );
       }
@@ -1680,6 +1806,81 @@ export class WhisperHallEngine {
     }
   }
 
+  private updateDecoyPickups(): void {
+    if (!this.level.decoyPickups || this.player.isHiding) return;
+    for (const decoy of this.level.decoyPickups) {
+      if (decoy.collected) continue;
+      if (Math.hypot(this.player.x - decoy.x, this.player.y - decoy.y) < 32) {
+        this.collectDecoyPickup(decoy);
+      }
+    }
+  }
+
+  private collectDecoyPickup(decoy: DecoyItem): void {
+    if (decoy.collected) return;
+    decoy.collected = true;
+    this.player.decoyCount += decoy.count;
+    this.audio.playKeyPickup();
+    this.statusBanner = `Picked up ${decoy.label} (+${decoy.count}). Press Q to throw lure!`;
+    this.statusBannerTimer = 3.2;
+    this.emitHudSnapshot();
+  }
+
+  private updateThrownDecoys(dt: number): void {
+    for (let i = this.thrownDecoys.length - 1; i >= 0; i--) {
+      const d = this.thrownDecoys[i];
+      d.age += dt;
+      const damp = Math.exp(-3.4 * dt);
+      d.vx *= damp;
+      d.vy *= damp;
+
+      const nextX = d.x + d.vx * dt;
+      const nextY = d.y + d.vy * dt;
+      let hitWall = false;
+
+      if (!this.isPointFreeForAgent(nextX, d.y, 5)) {
+        d.vx *= -0.45;
+        hitWall = true;
+      } else {
+        d.x = nextX;
+      }
+
+      if (!this.isPointFreeForAgent(d.x, nextY, 5)) {
+        d.vy *= -0.45;
+        hitWall = true;
+      } else {
+        d.y = nextY;
+      }
+
+      const speed = Math.hypot(d.vx, d.vy);
+      if ((hitWall && !d.bounced) || d.age >= 0.42 || speed < 26) {
+        d.bounced = true;
+        if (!d.triggered) {
+          d.triggered = true;
+          const pan = Math.max(-0.95, Math.min(0.95, (d.x - this.player.x) / 340));
+          this.audio.playObjectDrop(pan);
+          this.droppedMarkers.push({
+            x: d.x,
+            y: d.y,
+            age: 0,
+            maxAge: 6.5,
+          });
+          this.emitAcousticEvent(
+            d.x,
+            d.y,
+            640,
+            'dropped_object',
+            'Glass decoy shattered — enemies are converging on the sound!'
+          );
+        }
+      }
+
+      if (d.age >= 0.65 && d.triggered) {
+        this.thrownDecoys.splice(i, 1);
+      }
+    }
+  }
+
   private collectRecoveryItem(item: RecoveryItem, explicitPress: boolean): void {
     if (item.collected) return;
     if (
@@ -1775,7 +1976,7 @@ export class WhisperHallEngine {
         door.swingCooldown = 5;
         const pan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 360));
         this.audio.playDoorCreak(false, pan);
-        this.notifyMonsterNoise(cx, cy, 290, 'sound');
+        this.emitAcousticEvent(cx, cy, 340, 'door');
       } else if (door.swingOpen && dist > 195 && (door.swingCooldown ?? 0) <= 0) {
         door.swingOpen = false;
         door.swingCooldown = 3;
@@ -1794,7 +1995,7 @@ export class WhisperHallEngine {
         this.audio.playHospitalFlatline();
         this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
         this.statusBannerTimer = 2.5;
-        this.notifyMonsterNoise(this.player.x, this.player.y, 350, 'sound');
+        this.emitAcousticEvent(this.player.x, this.player.y, 350, 'sound');
       } else if (roll < 0.54) {
         // Random spooky door opening automatically nearby
         const swinging = this.level.doors.filter((d) => d.isSwinging);
@@ -1805,7 +2006,7 @@ export class WhisperHallEngine {
           const cy = pick.y + pick.h / 2;
           const pan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 420));
           this.audio.playDoorCreak(false, pan);
-          this.notifyMonsterNoise(cx, cy, 280, 'sound');
+          this.emitAcousticEvent(cx, cy, 340, 'door');
         }
       } else if (roll < 0.75) {
         // Distant unseen footsteps or clinical hospital environmental sound
@@ -1839,6 +2040,7 @@ export class WhisperHallEngine {
     speedMult: number;
     chaseMult: number;
     senseMult: number;
+    hearingMult: number;
     searchSpots: number;
     searchPause: number;
     patrolPause: number;
@@ -1851,6 +2053,7 @@ export class WhisperHallEngine {
           speedMult: 0.84,
           chaseMult: 0.85,
           senseMult: 0.78,
+          hearingMult: 0.72,
           searchSpots: 1,
           searchPause: 0.85,
           patrolPause: 1.0,
@@ -1862,6 +2065,7 @@ export class WhisperHallEngine {
           speedMult: 1.15,
           chaseMult: 1.17,
           senseMult: 1.26,
+          hearingMult: 1.38,
           searchSpots: 3,
           searchPause: 1.15,
           patrolPause: 0.32,
@@ -1874,6 +2078,7 @@ export class WhisperHallEngine {
           speedMult: 1.0,
           chaseMult: 1.0,
           senseMult: 1.0,
+          hearingMult: 1.0,
           searchSpots: 2,
           searchPause: 1.0,
           patrolPause: 0.65,
@@ -1890,6 +2095,142 @@ export class WhisperHallEngine {
     return current + diff * Math.min(1, t);
   }
 
+  private isPointFreeForAgent(px: number, py: number, radius: number): boolean {
+    if (
+      px < radius ||
+      py < radius ||
+      px > this.level.worldWidth - radius ||
+      py > this.level.worldHeight - radius
+    ) {
+      return false;
+    }
+    for (const obs of this.level.obstacles) {
+      if (
+        px + radius > obs.x &&
+        px - radius < obs.x + obs.w &&
+        py + radius > obs.y &&
+        py - radius < obs.y + obs.h
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private spawnSoundWave(
+    x: number,
+    y: number,
+    maxRadius: number,
+    rgb: string
+  ): void {
+    this.soundWaves.push({
+      x,
+      y,
+      radius: 10,
+      maxRadius,
+      age: 0,
+      maxAge: maxRadius > 80 ? 0.95 : 0.6,
+      rgb,
+    });
+    if (this.soundWaves.length > 24) {
+      this.soundWaves.shift();
+    }
+  }
+
+  private emitAcousticEvent(
+    x: number,
+    y: number,
+    baseRange: number,
+    reason: MonsterInvestigateReason,
+    bannerText?: string
+  ): void {
+    if (reason !== 'flashlight') {
+      const loudness = Math.min(1, Math.max(0.2, (baseRange - 120) / 480));
+      if (reason === 'dropped_object') {
+        this.playerNoiseLevel = 1.0;
+        this.spawnSoundWave(x, y, 128, '251, 191, 36');
+      } else if (reason === 'door') {
+        this.playerNoiseLevel = Math.max(this.playerNoiseLevel, 0.76);
+        this.spawnSoundWave(x, y, 82, '147, 197, 253');
+      } else {
+        this.playerNoiseLevel = Math.max(this.playerNoiseLevel, loudness);
+        this.spawnSoundWave(
+          x,
+          y,
+          baseRange >= 360 ? 64 : 36,
+          baseRange >= 360 ? '251, 146, 60' : '148, 163, 184'
+        );
+      }
+    }
+
+    this.notifyMonsterNoise(x, y, baseRange, reason, bannerText);
+    if (reason !== 'flashlight') {
+      this.notifyMovingBlockersOfSound(x, y, baseRange, reason, bannerText);
+    }
+  }
+
+  private notifyMovingBlockersOfSound(
+    x: number,
+    y: number,
+    baseRange: number,
+    reason: MonsterInvestigateReason,
+    bannerText?: string
+  ): void {
+    if (this.blockerStunTimer > 0 || this.level.movingBlockers.length === 0) return;
+    const diff = this.getDifficultyProfile();
+    let anyHeard = false;
+
+    for (const mb of this.level.movingBlockers) {
+      const ai = this.blockerAI.get(mb.id);
+      if (!ai) continue;
+
+      const mbBaseRange =
+        mb.hearingRange ??
+        (mb.kind === 'phantom' ? 365 : mb.kind === 'gate' ? 220 : 285);
+      const mbSens =
+        mb.hearingSensitivity ??
+        (mb.kind === 'phantom' ? 1.24 : mb.kind === 'gate' ? 0.78 : 1.0);
+      const wallAtten = this.hasLineOfSight(mb.x, mb.y, x, y) ? 1.0 : 0.75;
+      const effectiveRange =
+        (baseRange * 0.52 + mbBaseRange * 0.48) *
+        mbSens *
+        diff.hearingMult *
+        wallAtten;
+
+      const dist = Math.hypot(mb.x - x, mb.y - y);
+      if (dist > effectiveRange) continue;
+
+      // Do not keep re-triggering footsteps while actively searching the same area
+      if (
+        ai.state === 'SEARCH' &&
+        reason === 'footsteps' &&
+        this.elapsedTime - ai.lastSoundTime < 1.0
+      ) {
+        continue;
+      }
+
+      const wasPatrolling = ai.state === 'PATROL';
+      ai.state = 'INVESTIGATE';
+      ai.targetPos = { x, y };
+      ai.searchPoints = [];
+      ai.searchTimer = 0;
+      ai.searchPause = 0;
+      ai.stuckTimer = 0;
+      ai.lastSoundTime = this.elapsedTime;
+      anyHeard = true;
+
+      if (ai.alertCooldown <= 0 && (wasPatrolling || reason === 'dropped_object')) {
+        this.audio.playMonsterAlert(false);
+        ai.alertCooldown = 3.4;
+      }
+    }
+
+    if (anyHeard && bannerText && !this.statusBanner) {
+      this.statusBanner = bannerText;
+      this.statusBannerTimer = 2.4;
+    }
+  }
+
   private notifyMonsterNoise(
     x: number,
     y: number,
@@ -1902,11 +2243,12 @@ export class WhisperHallEngine {
     const diff = this.getDifficultyProfile();
     const dist = Math.hypot(m.x - x, m.y - y);
     const hasLOS = this.hasLineOfSight(m.x, m.y, x, y);
-    const effectiveRange = baseRange * diff.senseMult * (hasLOS ? 1.0 : 0.84);
+    const modeMult = reason === 'flashlight' ? diff.senseMult : diff.hearingMult;
+    const effectiveRange = baseRange * modeMult * (hasLOS ? 1.0 : 0.76);
     if (dist > effectiveRange) return;
 
     if (m.state === 'CHASE') {
-      // Refresh last known target if monster doesn't currently see the player directly
+      // Dropped decoy objects can pull attention if monster lacks direct visual chase LOS
       if (!this.hasLineOfSight(m.x, m.y, this.player.x, this.player.y)) {
         m.targetPos = { x, y };
         m.lastSoundTime = this.elapsedTime;
@@ -1914,10 +2256,10 @@ export class WhisperHallEngine {
       return;
     }
 
-    // Do not interrupt a search right beside the monster unless sound is fresh & distinct
+    // Do not interrupt a search right beside the monster unless sound is a decoy/door or fresh
     if (
       m.state === 'SEARCH_HIDING' &&
-      this.elapsedTime - m.lastSoundTime < 1.1 &&
+      this.elapsedTime - m.lastSoundTime < 1.2 &&
       reason === 'footsteps'
     ) {
       return;
@@ -1934,14 +2276,82 @@ export class WhisperHallEngine {
 
     if (m.growlCooldown <= 0) {
       this.audio.playMonsterAlert(false);
-      m.growlCooldown = wasPatrolling ? 3.2 : 4.5;
+      m.growlCooldown = wasPatrolling ? 3.2 : 4.2;
     }
 
     if (bannerText && m.spotAlertCooldown <= 0) {
       this.statusBanner = bannerText;
       this.statusBannerTimer = 2.4;
-      m.spotAlertCooldown = 4.5;
+      m.spotAlertCooldown = 4.2;
     }
+  }
+
+  private buildSoundSearchPoints(centerX: number, centerY: number): Vec2[] {
+    const offsets: Vec2[] = [
+      { x: 0, y: 0 },
+      { x: 54, y: 0 },
+      { x: -54, y: 0 },
+      { x: 0, y: 54 },
+      { x: 0, y: -54 },
+    ];
+    const pts: Vec2[] = [];
+    for (const off of offsets) {
+      const px = centerX + off.x;
+      const py = centerY + off.y;
+      if (this.isPointFreeForAgent(px, py, 20)) {
+        pts.push({ x: px, y: py });
+      }
+      if (pts.length >= 3) break;
+    }
+    if (pts.length === 0) {
+      pts.push({ x: centerX, y: centerY });
+    }
+    return pts;
+  }
+
+  private beginSearchingSoundLocation(
+    centerX: number,
+    centerY: number,
+    reason: MonsterInvestigateReason
+  ): void {
+    const m = this.monster;
+    const diff = this.getDifficultyProfile();
+    const queue: Vec2[] = [];
+
+    // First inspect the immediate sound origin and nearby corridor flanks
+    const localPts = this.buildSoundSearchPoints(centerX, centerY);
+    queue.push(localPts[0]);
+    if (reason === 'dropped_object' && localPts.length > 1) {
+      queue.push(localPts[1]);
+    }
+
+    // Then inspect nearby hiding cabinets/ward beds if close to sound origin
+    if (this.level.hidingSpots && this.level.hidingSpots.length > 0) {
+      const searchRadius = 330 * diff.hearingMult;
+      const nearby = this.level.hidingSpots
+        .map((spot) => {
+          const sx = spot.x + spot.w / 2;
+          const sy = spot.y + spot.h / 2;
+          return {
+            sx,
+            sy,
+            d: Math.hypot(sx - centerX, sy - centerY),
+          };
+        })
+        .filter((item) => item.d <= searchRadius)
+        .sort((a, b) => a.d - b.d)
+        .slice(0, diff.searchSpots);
+
+      for (const item of nearby) {
+        queue.push({ x: item.sx, y: item.sy });
+      }
+    }
+
+    m.state = 'SEARCH_HIDING';
+    m.searchTargets = queue;
+    m.targetPos = { ...queue[0] };
+    m.searchSpotWait = diff.searchPause;
+    m.searchTimer = Math.max(2.8, queue.length * (1.65 + diff.searchPause));
   }
 
   private beginSearchingNearbyHidingSpots(centerX: number, centerY: number): void {
@@ -2148,7 +2558,11 @@ export class WhisperHallEngine {
       targetHeadOffset = Math.sin(this.elapsedTime * 3.4) * 0.18;
       const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
       if (distToTarget < 30) {
-        this.beginSearchingNearbyHidingSpots(m.targetPos.x, m.targetPos.y);
+        this.beginSearchingSoundLocation(
+          m.targetPos.x,
+          m.targetPos.y,
+          m.investigateReason
+        );
       }
     } else if (m.state === 'SEARCH_HIDING') {
       m.searchTimer -= dt;
@@ -2304,27 +2718,114 @@ export class WhisperHallEngine {
     for (const mb of this.level.movingBlockers) {
       if (mb.waypoints.length < 2) continue;
 
-      if (mb.pauseTimer > 0) {
-        mb.pauseTimer -= dt;
-      } else {
-        const target = mb.waypoints[mb.currentWaypoint];
-        const dx = target.x - mb.x;
-        const dy = target.y - mb.y;
-        const dist = Math.hypot(dx, dy);
-        const effSpeed = mb.speed * diff.blockerMult;
+      let ai = this.blockerAI.get(mb.id);
+      if (!ai) {
+        const wp0 = mb.waypoints[mb.currentWaypoint] ?? mb.waypoints[0];
+        ai = {
+          state: 'PATROL',
+          angle: Math.atan2(wp0.y - mb.y, wp0.x - mb.x),
+          targetPos: { ...wp0 },
+          searchPoints: [],
+          searchTimer: 0,
+          searchPause: 0,
+          lastSoundTime: -10,
+          alertCooldown: 0,
+          stuckTimer: 0,
+          lastPos: { x: mb.x, y: mb.y },
+        };
+        this.blockerAI.set(mb.id, ai);
+      }
+      if (ai.alertCooldown > 0) ai.alertCooldown -= dt;
 
-        if (dist <= effSpeed * dt + 2) {
-          mb.x = target.x;
-          mb.y = target.y;
-          mb.pauseTimer = 0.22;
-          if (mb.waypoints.length === 2) {
-            mb.currentWaypoint = mb.currentWaypoint === 0 ? 1 : 0;
+      const effSpeed = mb.speed * diff.blockerMult;
+
+      if (ai.state === 'INVESTIGATE') {
+        const dx = ai.targetPos.x - mb.x;
+        const dy = ai.targetPos.y - mb.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist <= 24) {
+          ai.state = 'SEARCH';
+          ai.searchPoints = this.buildSoundSearchPoints(ai.targetPos.x, ai.targetPos.y);
+          ai.searchTimer = 1.9 * diff.hearingMult;
+          ai.searchPause = 0.65;
+        } else {
+          const desired = Math.atan2(dy, dx);
+          ai.angle = this.lerpAngle(ai.angle, desired, dt * 7);
+          const invSpeed = effSpeed * 1.18;
+          mb.x += (dx / dist) * invSpeed * dt;
+          this.resolveCircleObstacles(mb, mb.radius, 'x');
+          mb.y += (dy / dist) * invSpeed * dt;
+          this.resolveCircleObstacles(mb, mb.radius, 'y');
+
+          const progressed = Math.hypot(mb.x - ai.lastPos.x, mb.y - ai.lastPos.y);
+          if (progressed < 10 * dt) {
+            ai.stuckTimer += dt;
+            if (ai.stuckTimer >= 0.75) {
+              ai.state = 'SEARCH';
+              ai.searchPoints = this.buildSoundSearchPoints(mb.x, mb.y);
+              ai.searchTimer = 1.6;
+              ai.searchPause = 0.6;
+              ai.stuckTimer = 0;
+            }
           } else {
-            mb.currentWaypoint = (mb.currentWaypoint + 1) % mb.waypoints.length;
+            ai.stuckTimer = 0;
+          }
+          ai.lastPos = { x: mb.x, y: mb.y };
+        }
+      } else if (ai.state === 'SEARCH') {
+        ai.searchTimer -= dt;
+        const nextPt = ai.searchPoints[0];
+        if (nextPt) {
+          const dx = nextPt.x - mb.x;
+          const dy = nextPt.y - mb.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 18) {
+            ai.angle = this.lerpAngle(ai.angle, Math.atan2(dy, dx), dt * 6);
+            mb.x += (dx / dist) * effSpeed * 0.78 * dt;
+            this.resolveCircleObstacles(mb, mb.radius, 'x');
+            mb.y += (dy / dist) * effSpeed * 0.78 * dt;
+            this.resolveCircleObstacles(mb, mb.radius, 'y');
+          } else {
+            // Pause & sweep gaze around the sound origin
+            ai.angle += Math.sin(this.elapsedTime * 5.2 + mb.x) * dt * 2.2;
+            ai.searchPause -= dt;
+            if (ai.searchPause <= 0) {
+              ai.searchPoints.shift();
+              ai.searchPause = 0.65;
+            }
           }
         } else {
-          mb.x += (dx / dist) * effSpeed * dt;
-          mb.y += (dy / dist) * effSpeed * dt;
+          ai.angle += Math.sin(this.elapsedTime * 5.2 + mb.x) * dt * 2.4;
+        }
+
+        if (ai.searchTimer <= 0 && ai.searchPoints.length === 0) {
+          ai.state = 'PATROL';
+          ai.stuckTimer = 0;
+        }
+      } else {
+        // Standard PATROL state
+        if (mb.pauseTimer > 0) {
+          mb.pauseTimer -= dt;
+        } else {
+          const target = mb.waypoints[mb.currentWaypoint];
+          const dx = target.x - mb.x;
+          const dy = target.y - mb.y;
+          const dist = Math.hypot(dx, dy);
+
+          if (dist <= effSpeed * dt + 2) {
+            mb.x = target.x;
+            mb.y = target.y;
+            mb.pauseTimer = 0.22;
+            if (mb.waypoints.length === 2) {
+              mb.currentWaypoint = mb.currentWaypoint === 0 ? 1 : 0;
+            } else {
+              mb.currentWaypoint = (mb.currentWaypoint + 1) % mb.waypoints.length;
+            }
+          } else {
+            ai.angle = this.lerpAngle(ai.angle, Math.atan2(dy, dx), dt * 6);
+            mb.x += (dx / dist) * effSpeed * dt;
+            mb.y += (dy / dist) * effSpeed * dt;
+          }
         }
       }
 
@@ -2353,7 +2854,10 @@ export class WhisperHallEngine {
     // Drive proximity audio in Level 2 from nearest corridor stalker
     if (!this.monster.active) {
       const prox = nearestDist < 340 ? Math.max(0, 1 - nearestDist / 340) : 0;
-      this.audio.setEnemyProximity(prox, nearestPan, prox > 0.55);
+      const anyActive = Array.from(this.blockerAI.values()).some(
+        (b) => b.state !== 'PATROL'
+      );
+      this.audio.setEnemyProximity(prox, nearestPan, prox > 0.55 || anyActive);
       if (prox > 0.45) {
         this.audio.playScaryBreathing({
           kind: 'stalker_ragged',
@@ -2789,6 +3293,23 @@ export class WhisperHallEngine {
         this.ripples.splice(i, 1);
       }
     }
+
+    for (let i = this.soundWaves.length - 1; i >= 0; i--) {
+      const sw = this.soundWaves[i];
+      sw.age += dt;
+      const t = Math.min(1, sw.age / sw.maxAge);
+      sw.radius = 10 + (sw.maxRadius - 10) * t;
+      if (sw.age >= sw.maxAge) {
+        this.soundWaves.splice(i, 1);
+      }
+    }
+
+    for (let i = this.droppedMarkers.length - 1; i >= 0; i--) {
+      this.droppedMarkers[i].age += dt;
+      if (this.droppedMarkers[i].age >= this.droppedMarkers[i].maxAge) {
+        this.droppedMarkers.splice(i, 1);
+      }
+    }
   }
 
   private updateCamera(dt: number): void {
@@ -2920,6 +3441,17 @@ export class WhisperHallEngine {
     return null;
   }
 
+  private getNearbyDecoyItem(): DecoyItem | null {
+    if (!this.level.decoyPickups) return null;
+    for (const decoy of this.level.decoyPickups) {
+      if (decoy.collected) continue;
+      if (Math.hypot(this.player.x - decoy.x, this.player.y - decoy.y) < 56) {
+        return decoy;
+      }
+    }
+    return null;
+  }
+
   private getNearbyPowerPanel() {
     const p = this.level.powerPanel;
     if (!p) return null;
@@ -2963,6 +3495,7 @@ export class WhisperHallEngine {
       const card = this.getNearbyAccessCard();
       const key = this.getNearbyKeyItem();
       const recovery = this.getNearbyRecoveryItem();
+      const decoy = this.getNearbyDecoyItem();
       const battery = this.getNearbyBatteryPickup();
       const panel = this.getNearbyPowerPanel();
       const puzzle = this.getNearbyPuzzleStation();
@@ -2975,6 +3508,8 @@ export class WhisperHallEngine {
         interactPrompt = `Press E to take ${key.label}`;
       } else if (recovery) {
         interactPrompt = `Press E to use ${recovery.label}`;
+      } else if (decoy) {
+        interactPrompt = `Press E to take ${decoy.label}`;
       } else if (battery) {
         interactPrompt = `Press E to take ${battery.label}`;
       } else if (panel && !panel.solved) {
@@ -2999,6 +3534,8 @@ export class WhisperHallEngine {
       isExhausted: this.player.isExhausted,
       adrenalineRemaining: Math.ceil(this.player.adrenalineTimer),
       regenRemaining: Math.ceil(this.player.regenTimer),
+      decoyCount: this.player.decoyCount,
+      noiseLevel: Number(this.playerNoiseLevel.toFixed(2)),
       timeRemaining: this.timeRemaining,
       elapsedTime: this.elapsedTime,
       whisper: {
@@ -3064,6 +3601,8 @@ export class WhisperHallEngine {
     this.renderKeyItems(ctx);
     this.renderBatteryPickups(ctx);
     this.renderRecoveryItems(ctx);
+    this.renderDecoyPickups(ctx);
+    this.renderDroppedDecoys(ctx);
     this.renderObstacles(ctx);
     this.renderDoors(ctx);
     this.renderWindows(ctx);
@@ -3086,6 +3625,7 @@ export class WhisperHallEngine {
     this.renderExteriorHeavyRain(ctx);
     this.renderLitDustSparkles(ctx);
     this.renderBeamDetectedHighlights(ctx);
+    this.renderSoundWaves(ctx);
     this.renderWhisperRipples(ctx);
     ctx.restore();
 
@@ -3630,6 +4170,71 @@ export class WhisperHallEngine {
     }
   }
 
+  private renderDecoyPickups(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.decoyPickups) return;
+    const pulse = 0.62 + 0.38 * Math.sin(this.elapsedTime * 3.8 + 1.2);
+    for (const d of this.level.decoyPickups) {
+      if (d.collected) continue;
+      ctx.save();
+      ctx.translate(d.x, d.y);
+
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 24);
+      glow.addColorStop(0, `rgba(251, 191, 36, ${0.4 * pulse})`);
+      glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 24, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Small glass reagent bottle silhouette
+      ctx.fillStyle = '#0f172a';
+      ctx.beginPath();
+      ctx.roundRect(-6, -5, 12, 14, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(-3, -10, 6, 5);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.72)';
+      ctx.fillRect(-4, 1, 8, 5);
+
+      ctx.restore();
+    }
+  }
+
+  private renderDroppedDecoys(ctx: CanvasRenderingContext2D): void {
+    for (const m of this.droppedMarkers) {
+      const fade = Math.max(0, 1 - m.age / m.maxAge);
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.translate(m.x, m.y);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+      ctx.lineWidth = 1.4;
+      for (let i = 0; i < 4; i++) {
+        const a = i * 1.55 + 0.3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 3, Math.sin(a) * 3);
+        ctx.lineTo(Math.cos(a) * 9, Math.sin(a) * 9);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (const t of this.thrownDecoys) {
+      ctx.save();
+      ctx.translate(t.x, t.y - Math.sin(Math.min(1, t.age / 0.42) * Math.PI) * 18);
+      ctx.rotate(t.age * 11);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(-4, -6, 8, 12);
+      ctx.strokeStyle = '#fef3c7';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(-4, -6, 8, 12);
+      ctx.restore();
+    }
+  }
+
   private renderPuddles(ctx: CanvasRenderingContext2D): void {
     for (const p of this.level.puddles) {
       ctx.save();
@@ -4108,23 +4713,39 @@ export class WhisperHallEngine {
   private renderMovingBlockers(ctx: CanvasRenderingContext2D): void {
     const stunned = this.blockerStunTimer > 0;
     for (const mb of this.level.movingBlockers) {
+      const ai = this.blockerAI.get(mb.id);
+      const aiState = ai?.state ?? 'PATROL';
+      const isAlerted = !stunned && aiState !== 'PATROL';
+
       ctx.save();
       ctx.translate(mb.x, mb.y);
 
       const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * 5.2 + mb.x);
 
-      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + 22);
+      const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + (isAlerted ? 28 : 22));
       aura.addColorStop(
         0,
         stunned
           ? `rgba(56, 189, 248, ${0.42 * pulse})`
-          : `rgba(220, 38, 38, ${0.45 * pulse})`
+          : isAlerted
+            ? `rgba(245, 158, 11, ${0.5 * pulse})`
+            : `rgba(220, 38, 38, ${0.45 * pulse})`
       );
-      aura.addColorStop(1, stunned ? 'rgba(56, 189, 248, 0)' : 'rgba(220, 38, 38, 0)');
+      aura.addColorStop(
+        1,
+        stunned
+          ? 'rgba(56, 189, 248, 0)'
+          : isAlerted
+            ? 'rgba(245, 158, 11, 0)'
+            : 'rgba(220, 38, 38, 0)'
+      );
       ctx.fillStyle = aura;
       ctx.beginPath();
-      ctx.arc(0, 0, mb.radius + 22, 0, Math.PI * 2);
+      ctx.arc(0, 0, mb.radius + (isAlerted ? 28 : 22), 0, Math.PI * 2);
       ctx.fill();
+
+      // Rotate toward facing angle for hearing/search visual clarity
+      ctx.rotate((ai?.angle ?? 0) + Math.PI / 2);
 
       ctx.fillStyle = '#090b10';
       ctx.beginPath();
@@ -4133,16 +4754,18 @@ export class WhisperHallEngine {
 
       ctx.strokeStyle = stunned
         ? '#38bdf8'
-        : mb.kind === 'gate'
-          ? '#f87171'
-          : '#dc2626';
-      ctx.lineWidth = 2;
+        : isAlerted
+          ? '#f59e0b'
+          : mb.kind === 'gate'
+            ? '#f87171'
+            : '#dc2626';
+      ctx.lineWidth = isAlerted ? 2.4 : 2;
       ctx.stroke();
 
-      ctx.fillStyle = stunned ? '#7dd3fc' : '#fca5a5';
+      ctx.fillStyle = stunned ? '#7dd3fc' : isAlerted ? '#fde68a' : '#fca5a5';
       ctx.beginPath();
-      ctx.arc(-6, -4, 2.5, 0, Math.PI * 2);
-      ctx.arc(6, -4, 2.5, 0, Math.PI * 2);
+      ctx.arc(-5, -5, 2.5, 0, Math.PI * 2);
+      ctx.arc(5, -5, 2.5, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
@@ -4902,6 +5525,21 @@ export class WhisperHallEngine {
       this.ctx.fill();
     }
     this.ctx.restore();
+  }
+
+  private renderSoundWaves(ctx: CanvasRenderingContext2D): void {
+    for (const sw of this.soundWaves) {
+      const t = Math.min(1, sw.age / sw.maxAge);
+      const alpha = (1 - t) * 0.48;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(sw.x, sw.y, sw.radius, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(${sw.rgb}, ${alpha})`;
+      ctx.lineWidth = sw.maxRadius > 80 ? 2 : 1.3;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   private renderWhisperRipples(ctx: CanvasRenderingContext2D): void {

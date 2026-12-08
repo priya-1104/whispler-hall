@@ -1733,6 +1733,68 @@ export class HorrorAudioEngine {
     noise.stop(now + 2.85);
   }
 
+  public playObjectDrop(pan = 0): void {
+    if (!this.canTrigger('object_drop', 220, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.65);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.95, Math.min(0.95, pan)), now);
+    panner.connect(this.sfxGain);
+    if (this.echoInput) {
+      panner.connect(this.echoInput);
+    }
+
+    const bounces = [
+      { delay: 0, gain: 0.32, freq: 1380, endFreq: 860 },
+      { delay: 0.095, gain: 0.19, freq: 1520, endFreq: 980 },
+      { delay: 0.195, gain: 0.1, freq: 1640, endFreq: 1120 },
+    ];
+
+    bounces.forEach((b) => {
+      if (!this.ctx) return;
+      const t = now + b.delay;
+
+      // Sharp glass/metal clink
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(b.freq, t);
+      osc.frequency.exponentialRampToValueAtTime(b.endFreq, t + 0.085);
+
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(b.gain, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.11);
+
+      osc.connect(g);
+      g.connect(panner);
+      osc.start(t);
+      osc.stop(t + 0.12);
+
+      // Brittle impact crack transient
+      if (this.noiseBuffer) {
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = this.noiseBuffer;
+        const bp = this.ctx.createBiquadFilter();
+        bp.type = 'bandpass';
+        bp.frequency.setValueAtTime(2150, t);
+        bp.Q.setValueAtTime(2.6, t);
+        const ng = this.ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, t);
+        ng.gain.linearRampToValueAtTime(b.gain * 0.72, t + 0.003);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+
+        noise.connect(bp);
+        bp.connect(ng);
+        ng.connect(panner);
+        noise.start(t, Math.random() * 0.2, 0.07);
+        noise.stop(t + 0.08);
+      }
+    });
+  }
+
   private playDistantCorridorSound(): void {
     if (!this.settings.ambienceEnabled) return;
     if (!this.canTrigger('distant_corridor', 4200)) return;

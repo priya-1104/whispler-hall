@@ -89,6 +89,8 @@ export interface MovingBlocker {
   kind: 'stalker' | 'gate' | 'phantom';
   damage: number;
   pauseTimer: number;
+  hearingRange?: number;
+  hearingSensitivity?: number;
 }
 
 export interface ShadowApparition {
@@ -185,6 +187,15 @@ export interface RecoveryItem {
   collected: boolean;
 }
 
+export interface DecoyItem {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  count: number;
+  collected: boolean;
+}
+
 export interface BloodStain {
   x: number;
   y: number;
@@ -250,6 +261,7 @@ export interface LevelConfig {
   puzzleStations?: PuzzleStation[];
   batteryPickups?: BatteryPickup[];
   recoveryItems?: RecoveryItem[];
+  decoyPickups?: DecoyItem[];
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
   bloodStains?: BloodStain[];
@@ -276,6 +288,8 @@ export interface HudSnapshot {
   isExhausted: boolean;
   adrenalineRemaining: number;
   regenRemaining: number;
+  decoyCount: number;
+  noiseLevel: number;
   timeRemaining: number | null; // null if untimed
   elapsedTime: number;
   whisper: WhisperTelemetry;

@@ -27,6 +27,8 @@ const INITIAL_HUD: HudSnapshot = {
   isExhausted: false,
   adrenalineRemaining: 0,
   regenRemaining: 0,
+  decoyCount: 2,
+  noiseLevel: 0,
   timeRemaining: null,
   elapsedTime: 0,
   whisper: {
@@ -220,6 +222,10 @@ export default function App() {
     engineRef.current?.cycleFlashlightBrightness();
   }, []);
 
+  const handleDropDecoy = useCallback(() => {
+    engineRef.current?.dropDecoyObject();
+  }, []);
+
   const handleSolvePuzzle = useCallback(
     (stationId: string, extra?: { terminalAction?: string }) => {
       const engine = engineRef.current;
@@ -337,6 +343,12 @@ export default function App() {
         return;
       }
 
+      if (e.code === 'KeyQ' && !e.repeat) {
+        e.preventDefault();
+        engineRef.current?.dropDecoyObject();
+        return;
+      }
+
       engineRef.current?.setKeyState(e.code, true);
     };
 
@@ -400,12 +412,15 @@ export default function App() {
             onRestart={handleRestart}
             onToggleTouchControls={() => setShowTouchControls((prev) => !prev)}
             onInteract={handleInteract}
+            onDropDecoy={handleDropDecoy}
           />
           {showTouchControls && screen === 'PLAYING' && !showAudioSettings && (
             <MobileControls
               onMoveVector={handleTouchMove}
               onInteract={handleInteract}
               onSprintChange={handleTouchSprint}
+              onDropDecoy={handleDropDecoy}
+              decoyCount={hud.decoyCount}
             />
           )}
         </>
