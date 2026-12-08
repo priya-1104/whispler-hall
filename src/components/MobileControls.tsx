@@ -1,19 +1,22 @@
 import { useRef, useState } from 'react';
-import { DoorOpen } from 'lucide-react';
+import { DoorOpen, Zap } from 'lucide-react';
 import type { Vec2 } from '../game/types';
 
 interface MobileControlsProps {
   onMoveVector: (vec: Vec2) => void;
   onInteract: () => void;
+  onSprintChange?: (sprinting: boolean) => void;
 }
 
 export function MobileControls({
   onMoveVector,
   onInteract,
+  onSprintChange,
 }: MobileControlsProps) {
   const padRef = useRef<HTMLDivElement | null>(null);
   const [knobOffset, setKnobOffset] = useState<Vec2>({ x: 0, y: 0 });
   const [activePointerId, setActivePointerId] = useState<number | null>(null);
+  const [sprintHeld, setSprintHeld] = useState(false);
 
   const maxRadius = 42;
 
@@ -43,6 +46,11 @@ export function MobileControls({
     setActivePointerId(null);
     setKnobOffset({ x: 0, y: 0 });
     onMoveVector({ x: 0, y: 0 });
+  };
+
+  const releaseSprint = () => {
+    setSprintHeld(false);
+    onSprintChange?.(false);
   };
 
   return (
@@ -80,16 +88,40 @@ export function MobileControls({
         />
       </div>
 
-      {/* Interact Button */}
-      <button
-        type="button"
-        onClick={onInteract}
-        aria-label="Interact with door or object"
-        className="pointer-events-auto flex h-16 w-16 touch-manipulation flex-col items-center justify-center gap-1 rounded-full border border-sky-500/60 bg-[#0B1520]/85 text-sky-200 shadow-lg backdrop-blur-md active:scale-95"
-      >
-        <DoorOpen className="h-5 w-5" />
-        <span className="text-[11px] font-semibold">Open (E)</span>
-      </button>
+      {/* Right Action Cluster: Hold Sprint & Interact */}
+      <div className="flex items-end gap-3">
+        <button
+          type="button"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setSprintHeld(true);
+            onSprintChange?.(true);
+          }}
+          onPointerUp={releaseSprint}
+          onPointerCancel={releaseSprint}
+          onLostPointerCapture={releaseSprint}
+          aria-label="Hold to Sprint"
+          aria-pressed={sprintHeld}
+          className={`pointer-events-auto flex h-14 w-14 touch-none flex-col items-center justify-center gap-0.5 rounded-full border shadow-lg backdrop-blur-md transition-colors ${
+            sprintHeld
+              ? 'border-cyan-300 bg-cyan-950/90 text-cyan-200 scale-95'
+              : 'border-slate-600/80 bg-[#0B0E14]/85 text-slate-200'
+          }`}
+        >
+          <Zap className="h-4 w-4" />
+          <span className="text-[10px] font-semibold">Sprint</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onInteract}
+          aria-label="Interact with door or object"
+          className="pointer-events-auto flex h-16 w-16 touch-manipulation flex-col items-center justify-center gap-1 rounded-full border border-sky-500/60 bg-[#0B1520]/85 text-sky-200 shadow-lg backdrop-blur-md active:scale-95"
+        >
+          <DoorOpen className="h-5 w-5" />
+          <span className="text-[11px] font-semibold">Open (E)</span>
+        </button>
+      </div>
     </div>
   );
 }

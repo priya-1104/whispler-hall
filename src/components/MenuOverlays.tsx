@@ -259,7 +259,7 @@ export function MenuOverlays({
 
         {/* Quiet Footer */}
         <footer className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/60 px-6 py-3 text-xs text-slate-500 sm:px-10">
-          <span>Controls: WASD / Arrows · E Interact/Hide · F Light · B/Wheel Brightness · M Mute · R Restart · ESC Pause</span>
+          <span>Controls: WASD / Arrows · Shift Sprint · E Interact/Hide · F Light · B/Wheel Brightness · M Mute · R Restart · ESC Pause</span>
           <span>Best experienced with stereo headphones</span>
         </footer>
 
@@ -307,9 +307,9 @@ export function MenuOverlays({
                   <p className="mt-1 text-xs leading-relaxed text-slate-300">
                     In Level 2, avoid crimson mimic whispers and patrolling
                     blockers. In Level 3 (The Abandoned Hospital), the Hospital
-                    Shadow Creature reacts to footsteps and your flashlight—hide
-                    inside cabinets or ward beds (E) and toggle your light (F) to
-                    survive while collecting 3 cards and restoring breaker power.
+                    Shadow Creature reacts to loud sprinting footsteps and your
+                    flashlight—manage your stamina, collect bandages, painkillers,
+                    or adrenaline shots, and hide inside cabinets or ward beds (E).
                   </p>
                 </div>
 
@@ -323,6 +323,10 @@ export function MenuOverlays({
                       <span className="ml-2">Move</span>
                     </div>
                     <div className="border border-slate-800 bg-[#111622] px-3 py-2">
+                      <span className="font-mono-tabular text-sky-300">Shift</span>
+                      <span className="ml-2">Sprint (Stamina)</span>
+                    </div>
+                    <div className="border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">F / B / Wheel</span>
                       <span className="ml-2">Light & Brightness</span>
                     </div>
@@ -330,7 +334,7 @@ export function MenuOverlays({
                       <span className="font-mono-tabular text-sky-300">E</span>
                       <span className="ml-2">Open / Hide / Take</span>
                     </div>
-                    <div className="border border-slate-800 bg-[#111622] px-3 py-2">
+                    <div className="col-span-2 border border-slate-800 bg-[#111622] px-3 py-2">
                       <span className="font-mono-tabular text-sky-300">M / R / ESC</span>
                       <span className="ml-2">Mute / Restart / Pause</span>
                     </div>
@@ -516,6 +520,16 @@ export function MenuOverlays({
             <span>{lastResult.levelName}</span>
             <span className="mx-2 text-slate-600">·</span>
             <span>{formatDifficultyLabel(lastResult.difficulty)}</span>
+            {lastResult.levelId === 3 &&
+              typeof lastResult.totalCards === 'number' &&
+              lastResult.totalCards > 0 && (
+                <>
+                  <span className="mx-2 text-slate-600">·</span>
+                  <span className="font-mono-tabular">
+                    Cards {lastResult.cardsCollected ?? 0}/{lastResult.totalCards}
+                  </span>
+                </>
+              )}
             <span className="mx-2 text-slate-600">·</span>
             <span className="font-mono-tabular">
               Survived {formatDuration(lastResult.elapsedTime)}

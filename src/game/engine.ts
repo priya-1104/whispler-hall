@@ -15,6 +15,7 @@ import type {
   Obstacle,
   PuzzleModalContext,
   PuzzleStation,
+  RecoveryItem,
   Vec2,
   WhisperDirection,
 } from './types';
@@ -105,6 +106,14 @@ export class WhisperHallEngine {
     stepDistance: 0,
     health: 100,
     maxHealth: 100,
+    stamina: 100,
+    maxStamina: 100,
+    isSprinting: false,
+    isExhausted: false,
+    adrenalineTimer: 0,
+    regenTimer: 0,
+    regenRate: 0,
+    injuredHeartbeatTimer: 0,
     invulnTimer: 0,
     damageFlash: 0,
     flashlightOn: true,
@@ -144,6 +153,7 @@ export class WhisperHallEngine {
   // Input state
   private keys = new Set<string>();
   private touchVector: Vec2 = { x: 0, y: 0 };
+  private touchSprinting = false;
   private mouseWorld: Vec2 | null = null;
   private useMouseAim = false;
   private lastMouseMoveAt = 0;
@@ -229,6 +239,14 @@ export class WhisperHallEngine {
     this.player.stepDistance = 0;
     this.player.health = 100;
     this.player.maxHealth = 100;
+    this.player.stamina = 100;
+    this.player.maxStamina = 100;
+    this.player.isSprinting = false;
+    this.player.isExhausted = false;
+    this.player.adrenalineTimer = 0;
+    this.player.regenTimer = 0;
+    this.player.regenRate = 0;
+    this.player.injuredHeartbeatTimer = 0;
     this.player.invulnTimer = 0;
     this.player.damageFlash = 0;
     this.player.flashlightOn = true;
@@ -237,6 +255,7 @@ export class WhisperHallEngine {
     this.player.isHiding = false;
     this.player.hidingSpot = null;
     this.player.preHidePos = { ...this.level.playerStart };
+    this.touchSprinting = false;
 
     if (this.level.hospitalMonster) {
       const m = this.level.hospitalMonster;
@@ -557,6 +576,7 @@ export class WhisperHallEngine {
   public clearInputs(): void {
     this.keys.clear();
     this.touchVector = { x: 0, y: 0 };
+    this.touchSprinting = false;
   }
 
   public setTouchVector(vec: Vec2): void {
@@ -564,6 +584,10 @@ export class WhisperHallEngine {
     if (Math.hypot(vec.x, vec.y) > 0.15) {
       this.useMouseAim = false;
     }
+  }
+
+  public setTouchSprinting(sprinting: boolean): void {
+    this.touchSprinting = sprinting;
   }
 
   public setMouseScreenPosition(clientX: number, clientY: number): void {
@@ -616,6 +640,12 @@ export class WhisperHallEngine {
     const nearbyBattery = this.getNearbyBatteryPickup();
     if (nearbyBattery) {
       this.collectBatteryPickup(nearbyBattery, true);
+      return;
+    }
+
+    const nearbyRecovery = this.getNearbyRecoveryItem();
+    if (nearbyRecovery) {
+      this.collectRecoveryItem(nearbyRecovery, true);
       return;
     }
 
@@ -1048,12 +1078,43 @@ export class WhisperHallEngine {
       }
     }
 
-    // Panicked player breathing at low health
-    if (this.player.health <= 38 && !this.player.isHiding) {
-      this.audio.playScaryBreathing({
-        kind: 'player_panicked',
-        intensity: Math.max(0.45, 1 - this.player.health / 45),
-      });
+    // Temporary recovery buffs (Painkiller HoT regen & Adrenaline surge)
+    if (this.player.regenTimer > 0 && this.player.health > 0) {
+      this.player.regenTimer = Math.max(0, this.player.regenTimer - dt);
+      this.player.health = Math.min(
+        this.player.maxHealth,
+        this.player.health + this.player.regenRate * dt
+      );
+    }
+    if (this.player.adrenalineTimer > 0) {
+      this.player.adrenalineTimer = Math.max(0, this.player.adrenalineTimer - dt);
+      this.player.stamina = Math.min(
+        this.player.maxStamina,
+        this.player.stamina + 20 * dt
+      );
+    }
+
+    // Panicked breathing & injured heartbeat pulse when wounded or exhausted
+    if (!this.player.isHiding) {
+      if (this.player.health <= 55) {
+        this.player.injuredHeartbeatTimer -= dt;
+        if (this.player.injuredHeartbeatTimer <= 0) {
+          this.player.injuredHeartbeatTimer =
+            this.player.health <= 30 ? 0.6 : 0.96;
+          if (!this.monster.active || this.monster.state !== 'CHASE') {
+            this.audio.playHeartbeat();
+          }
+        }
+      }
+      if (this.player.health <= 38 || this.player.isExhausted) {
+        this.audio.playScaryBreathing({
+          kind: 'player_panicked',
+          intensity: Math.max(
+            this.player.isExhausted ? 0.62 : 0.45,
+            1 - this.player.health / 45
+          ),
+        });
+      }
     }
 
     this.updateFlashlightBattery(dt);
@@ -1061,6 +1122,7 @@ export class WhisperHallEngine {
     this.updateAccessCards();
     this.updateKeyItems();
     this.updateBatteryPickups();
+    this.updateRecoveryItems();
     this.updateSwingingDoors(dt);
     this.updateHospitalEvents(dt);
     if (this.blockerStunTimer > 0) {
@@ -1204,6 +1266,14 @@ export class WhisperHallEngine {
     if (this.player.isHiding) {
       this.player.vx = 0;
       this.player.vy = 0;
+      this.player.isSprinting = false;
+      this.player.stamina = Math.min(
+        this.player.maxStamina,
+        this.player.stamina + 28 * dt
+      );
+      if (this.player.isExhausted && this.player.stamina >= 25) {
+        this.player.isExhausted = false;
+      }
       return;
     }
 
@@ -1221,7 +1291,62 @@ export class WhisperHallEngine {
       moveY /= mag;
     }
 
-    const speed = 178;
+    const wantsSprint =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.touchSprinting;
+    const isMovingInput = mag > 0.12;
+    const hasAdrenaline = this.player.adrenalineTimer > 0;
+    const canSprint =
+      wantsSprint &&
+      isMovingInput &&
+      (!this.player.isExhausted || hasAdrenaline) &&
+      (this.player.stamina > 0.5 || hasAdrenaline);
+
+    this.player.isSprinting = canSprint;
+
+    if (canSprint) {
+      if (!hasAdrenaline) {
+        const drainRate =
+          this.difficulty === 'STORY'
+            ? 18
+            : this.difficulty === 'NIGHTMARE'
+              ? 27
+              : 23;
+        this.player.stamina = Math.max(0, this.player.stamina - drainRate * dt);
+        if (this.player.stamina <= 0) {
+          this.player.stamina = 0;
+          this.player.isExhausted = true;
+          this.player.isSprinting = false;
+          this.statusBanner = 'Out of stamina — slow down to recover breath.';
+          this.statusBannerTimer = 2.4;
+          this.audio.playScaryBreathing({
+            kind: 'player_panicked',
+            intensity: 0.78,
+          });
+        }
+      }
+    } else {
+      const regenPerSec = isMovingInput
+        ? this.difficulty === 'STORY'
+          ? 18
+          : 14
+        : 27;
+      this.player.stamina = Math.min(
+        this.player.maxStamina,
+        this.player.stamina + regenPerSec * dt
+      );
+      if (this.player.isExhausted && this.player.stamina >= 25) {
+        this.player.isExhausted = false;
+      }
+    }
+
+    const hurtSlow =
+      this.player.health <= 25 && !hasAdrenaline ? 0.88 : 1.0;
+    const baseWalk = this.player.isExhausted && wantsSprint ? 150 : 176;
+    const sprintSpeed = hasAdrenaline ? 282 : 254;
+    const speed = (canSprint ? sprintSpeed : baseWalk) * hurtSlow;
+
     const targetVx = moveX * speed;
     const targetVy = moveY * speed;
 
@@ -1249,21 +1374,32 @@ export class WhisperHallEngine {
 
     const movedDist = Math.hypot(this.player.x - prevX, this.player.y - prevY);
     if (movedDist > 0.25) {
-      this.player.stridePhase += movedDist * 0.14;
+      this.player.stridePhase += movedDist * (canSprint ? 0.16 : 0.14);
       this.player.stepDistance += movedDist;
-      if (this.player.stepDistance >= 46) {
+      const stepInterval = canSprint ? 36 : 46;
+      if (this.player.stepDistance >= stepInterval) {
         this.player.stepDistance = 0;
         const inPuddle = this.isPlayerInPuddle();
-        this.audio.playFootstep(inPuddle);
+        this.audio.playFootstep(inPuddle, canSprint);
 
-        // Emit footstep noise to Hospital Shadow Monster (stronger when splashing)
-        const noiseRange = inPuddle ? 315 : 215;
+        // Emit footstep noise to Hospital Shadow Monster (sprinting & puddles carry farther)
+        const noiseRange = canSprint
+          ? inPuddle
+            ? 430
+            : 345
+          : inPuddle
+            ? 315
+            : 215;
         this.notifyMonsterNoise(
           this.player.x,
           this.player.y,
           noiseRange,
           'footsteps',
-          inPuddle ? 'Your splash echoed down the corridor!' : undefined
+          inPuddle
+            ? 'Your splash echoed down the corridor!'
+            : canSprint
+              ? 'Heavy sprinting footsteps alerted the hall...'
+              : undefined
         );
       }
       if (!this.useMouseAim && mag > 0.1) {
@@ -1393,6 +1529,74 @@ export class WhisperHallEngine {
         this.collectBatteryPickup(bat, false);
       }
     }
+  }
+
+  private updateRecoveryItems(): void {
+    if (!this.level.recoveryItems || this.player.isHiding) return;
+    for (const item of this.level.recoveryItems) {
+      if (item.collected) continue;
+      const dist = Math.hypot(this.player.x - item.x, this.player.y - item.y);
+      if (dist >= 32) continue;
+      if (item.kind === 'adrenaline') {
+        if (this.player.stamina < 85 || this.player.health < 85) {
+          this.collectRecoveryItem(item, false);
+        }
+      } else if (this.player.health < 95) {
+        this.collectRecoveryItem(item, false);
+      }
+    }
+  }
+
+  private collectRecoveryItem(item: RecoveryItem, explicitPress: boolean): void {
+    if (item.collected) return;
+    if (
+      item.kind !== 'adrenaline' &&
+      this.player.health >= this.player.maxHealth &&
+      this.player.regenTimer > 0
+    ) {
+      if (explicitPress) {
+        this.statusBanner = 'Health is already at 100%.';
+        this.statusBannerTimer = 2.0;
+        this.emitHudSnapshot();
+      }
+      return;
+    }
+
+    item.collected = true;
+    this.audio.playRecoveryPickup(item.kind);
+
+    if (item.kind === 'bandage') {
+      this.player.health = Math.min(
+        this.player.maxHealth,
+        this.player.health + item.healAmount
+      );
+      this.statusBanner = `Applied ${item.label} (+${item.healAmount} HP).`;
+    } else if (item.kind === 'painkiller') {
+      this.player.health = Math.min(this.player.maxHealth, this.player.health + 6);
+      this.player.regenTimer = item.durationSeconds;
+      this.player.regenRate =
+        item.durationSeconds > 0 ? item.healAmount / item.durationSeconds : 3;
+      this.player.stamina = Math.min(
+        this.player.maxStamina,
+        this.player.stamina + item.staminaAmount
+      );
+      this.statusBanner = `Used ${item.label} — Gradual HP recovery active (${item.durationSeconds}s).`;
+    } else {
+      // Adrenaline shot
+      this.player.health = Math.min(
+        this.player.maxHealth,
+        this.player.health + item.healAmount
+      );
+      this.player.stamina = Math.min(
+        this.player.maxStamina,
+        this.player.stamina + item.staminaAmount
+      );
+      this.player.isExhausted = false;
+      this.player.adrenalineTimer = item.durationSeconds;
+      this.statusBanner = `Injected ${item.label} — Unlimited Sprint for ${item.durationSeconds}s!`;
+    }
+    this.statusBannerTimer = 3.5;
+    this.emitHudSnapshot();
   }
 
   private collectBatteryPickup(bat: BatteryPickup, explicitPress: boolean): void {
@@ -2397,6 +2601,17 @@ export class WhisperHallEngine {
     return null;
   }
 
+  private getNearbyRecoveryItem(): RecoveryItem | null {
+    if (!this.level.recoveryItems) return null;
+    for (const item of this.level.recoveryItems) {
+      if (item.collected) continue;
+      if (Math.hypot(this.player.x - item.x, this.player.y - item.y) < 56) {
+        return item;
+      }
+    }
+    return null;
+  }
+
   private getNearbyPowerPanel() {
     const p = this.level.powerPanel;
     if (!p) return null;
@@ -2439,6 +2654,7 @@ export class WhisperHallEngine {
     } else {
       const card = this.getNearbyAccessCard();
       const key = this.getNearbyKeyItem();
+      const recovery = this.getNearbyRecoveryItem();
       const battery = this.getNearbyBatteryPickup();
       const panel = this.getNearbyPowerPanel();
       const puzzle = this.getNearbyPuzzleStation();
@@ -2449,6 +2665,8 @@ export class WhisperHallEngine {
         interactPrompt = `Press E to take ${card.label}`;
       } else if (key) {
         interactPrompt = `Press E to take ${key.label}`;
+      } else if (recovery) {
+        interactPrompt = `Press E to use ${recovery.label}`;
       } else if (battery) {
         interactPrompt = `Press E to take ${battery.label}`;
       } else if (panel && !panel.solved) {
@@ -2467,6 +2685,12 @@ export class WhisperHallEngine {
       levelName: this.level.name,
       health: Math.round(this.player.health),
       maxHealth: this.player.maxHealth,
+      stamina: Math.round(this.player.stamina),
+      maxStamina: this.player.maxStamina,
+      isSprinting: this.player.isSprinting,
+      isExhausted: this.player.isExhausted,
+      adrenalineRemaining: Math.ceil(this.player.adrenalineTimer),
+      regenRemaining: Math.ceil(this.player.regenTimer),
       timeRemaining: this.timeRemaining,
       elapsedTime: this.elapsedTime,
       whisper: {
@@ -2529,6 +2753,7 @@ export class WhisperHallEngine {
     this.renderAccessCards(ctx);
     this.renderKeyItems(ctx);
     this.renderBatteryPickups(ctx);
+    this.renderRecoveryItems(ctx);
     this.renderObstacles(ctx);
     this.renderDoors(ctx);
     this.renderWindows(ctx);
@@ -2596,10 +2821,70 @@ export class WhisperHallEngine {
       ctx.restore();
     }
 
+    // Persistent Injured Screen Effects (pulsing blood vignette + tunnel vision)
+    const injuryIntensity = Math.max(0, Math.min(1, (70 - this.player.health) / 55));
+    if (injuryIntensity > 0.02) {
+      const beatRate = this.player.health <= 30 ? 5.6 : 3.4;
+      const beatPulse = Math.pow(Math.max(0, Math.sin(this.elapsedTime * beatRate)), 4);
+      const edgeAlpha = injuryIntensity * (0.28 + 0.24 * beatPulse);
+
+      const injuryGrad = ctx.createRadialGradient(
+        w / 2,
+        h / 2,
+        Math.min(w, h) * (0.36 - injuryIntensity * 0.14),
+        w / 2,
+        h / 2,
+        Math.max(w, h) * 0.68
+      );
+      injuryGrad.addColorStop(0, 'rgba(127, 29, 29, 0)');
+      injuryGrad.addColorStop(0.65, `rgba(127, 29, 29, ${edgeAlpha * 0.55})`);
+      injuryGrad.addColorStop(1, `rgba(153, 27, 27, ${edgeAlpha})`);
+      ctx.fillStyle = injuryGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Critical tunnel-vision edge & faint trauma corner streaks
+      if (this.player.health <= 38) {
+        const crit = Math.min(1, (38 - this.player.health) / 28);
+        ctx.save();
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.18 + 0.18 * beatPulse) * crit})`;
+        ctx.lineWidth = 2;
+        for (let i = 0; i < 6; i++) {
+          const cornerX = i % 2 === 0 ? 0 : w;
+          const cornerY = i < 3 ? 0 : h;
+          const len = 45 + (i * 19) % 40;
+          ctx.beginPath();
+          ctx.moveTo(cornerX, cornerY);
+          ctx.lineTo(
+            cornerX + (cornerX === 0 ? len : -len),
+            cornerY + (cornerY === 0 ? len * 0.55 : -len * 0.55)
+          );
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    // Active temporary recovery screen tints (Healing Regen / Adrenaline Rush)
+    if (this.player.regenTimer > 0) {
+      const p = 0.5 + 0.5 * Math.sin(this.elapsedTime * 3.2);
+      const healGrad = ctx.createRadialGradient(w / 2, h / 2, w * 0.35, w / 2, h / 2, w * 0.72);
+      healGrad.addColorStop(0, 'rgba(16, 185, 129, 0)');
+      healGrad.addColorStop(1, `rgba(16, 185, 129, ${0.1 * p})`);
+      ctx.fillStyle = healGrad;
+      ctx.fillRect(0, 0, w, h);
+    } else if (this.player.adrenalineTimer > 0) {
+      const p = 0.5 + 0.5 * Math.sin(this.elapsedTime * 6.5);
+      const rushGrad = ctx.createRadialGradient(w / 2, h / 2, w * 0.36, w / 2, h / 2, w * 0.72);
+      rushGrad.addColorStop(0, 'rgba(56, 189, 248, 0)');
+      rushGrad.addColorStop(1, `rgba(56, 189, 248, ${0.12 * p})`);
+      ctx.fillStyle = rushGrad;
+      ctx.fillRect(0, 0, w, h);
+    }
+
     if (this.player.damageFlash > 0.02) {
       const grad = ctx.createRadialGradient(w / 2, h / 2, w * 0.2, w / 2, h / 2, w * 0.65);
       grad.addColorStop(0, 'rgba(220, 38, 38, 0)');
-      grad.addColorStop(1, `rgba(220, 38, 38, ${0.52 * this.player.damageFlash})`);
+      grad.addColorStop(1, `rgba(220, 38, 38, ${0.58 * this.player.damageFlash})`);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
     } else if (
@@ -2961,6 +3246,67 @@ export class WhisperHallEngine {
       ctx.fillRect(-3, -12, 6, 3);
       ctx.fillStyle = '#34d399';
       ctx.fillRect(-4, -3, 8, 9);
+
+      ctx.restore();
+    }
+  }
+
+  private renderRecoveryItems(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.recoveryItems) return;
+    const pulse = 0.62 + 0.38 * Math.sin(this.elapsedTime * 4.0);
+    for (const item of this.level.recoveryItems) {
+      if (item.collected) continue;
+      ctx.save();
+      ctx.translate(item.x, item.y);
+
+      const rgb =
+        item.kind === 'adrenaline'
+          ? '56, 189, 248'
+          : item.kind === 'painkiller'
+            ? '52, 211, 153'
+            : '248, 113, 113';
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+      glow.addColorStop(0, `rgba(${rgb}, ${0.44 * pulse})`);
+      glow.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (item.kind === 'bandage') {
+        // White/red trauma pouch with medical cross
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(-10, -8, 20, 16);
+        ctx.strokeStyle = '#f87171';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(-10, -8, 20, 16);
+        ctx.fillStyle = '#ef4444';
+        ctx.fillRect(-2, -5, 4, 10);
+        ctx.fillRect(-5, -2, 10, 4);
+      } else if (item.kind === 'painkiller') {
+        // Amber-capped sedative vial
+        ctx.fillStyle = '#064e3b';
+        ctx.fillRect(-6, -8, 12, 17);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-6, -8, 12, 17);
+        ctx.fillStyle = '#e2e8f0';
+        ctx.fillRect(-4, -11, 8, 3);
+        ctx.fillStyle = '#34d399';
+        ctx.fillRect(-3, -2, 6, 7);
+      } else {
+        // Epinephrine autoinjector syringe
+        ctx.rotate(-0.45);
+        ctx.fillStyle = '#0c4a6e';
+        ctx.fillRect(-10, -4, 16, 8);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.strokeRect(-10, -4, 16, 8);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillRect(-6, -2, 8, 4);
+        ctx.fillStyle = '#cbd5e1';
+        ctx.fillRect(6, -1.5, 6, 3);
+      }
 
       ctx.restore();
     }

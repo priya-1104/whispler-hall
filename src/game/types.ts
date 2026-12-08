@@ -171,6 +171,20 @@ export interface BatteryPickup {
   collected: boolean;
 }
 
+export type RecoveryItemKind = 'bandage' | 'painkiller' | 'adrenaline';
+
+export interface RecoveryItem {
+  id: string;
+  label: string;
+  kind: RecoveryItemKind;
+  x: number;
+  y: number;
+  healAmount: number;
+  staminaAmount: number;
+  durationSeconds: number;
+  collected: boolean;
+}
+
 export interface BloodStain {
   x: number;
   y: number;
@@ -229,6 +243,7 @@ export interface LevelConfig {
   keyItems?: KeyItem[];
   puzzleStations?: PuzzleStation[];
   batteryPickups?: BatteryPickup[];
+  recoveryItems?: RecoveryItem[];
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
   bloodStains?: BloodStain[];
@@ -249,6 +264,12 @@ export interface HudSnapshot {
   levelName: string;
   health: number;
   maxHealth: number;
+  stamina: number;
+  maxStamina: number;
+  isSprinting: boolean;
+  isExhausted: boolean;
+  adrenalineRemaining: number;
+  regenRemaining: number;
   timeRemaining: number | null; // null if untimed
   elapsedTime: number;
   whisper: WhisperTelemetry;

@@ -655,8 +655,8 @@ export class HorrorAudioEngine {
 
   // ==================== FOOTSTEPS & DISTANT FOOTSTEPS ====================
 
-  public playFootstep(inPuddle = false): void {
-    if (!this.canTrigger('player_step', 170)) return;
+  public playFootstep(inPuddle = false, isSprinting = false): void {
+    if (!this.canTrigger('player_step', isSprinting ? 120 : 170)) return;
     if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
 
     const now = this.ctx.currentTime;
@@ -668,14 +668,25 @@ export class HorrorAudioEngine {
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
     filter.frequency.setValueAtTime(
-      inPuddle ? 950 + Math.random() * 350 : 260 + Math.random() * 120,
+      inPuddle
+        ? 950 + Math.random() * 350
+        : isSprinting
+          ? 340 + Math.random() * 140
+          : 260 + Math.random() * 120,
       now
     );
     filter.Q.setValueAtTime(inPuddle ? 2.4 : 1.5, now);
 
+    const peak = inPuddle
+      ? isSprinting
+        ? 0.22
+        : 0.17
+      : isSprinting
+        ? 0.15
+        : 0.11;
     const gain = this.ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(inPuddle ? 0.17 : 0.11, now + 0.015);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.014);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + (inPuddle ? 0.14 : 0.09));
 
     src.connect(filter);
@@ -1487,6 +1498,35 @@ export class HorrorAudioEngine {
       gain.connect(this.sfxGain);
       osc.start(t);
       osc.stop(t + 0.22);
+    });
+  }
+
+  public playRecoveryPickup(kind: 'bandage' | 'painkiller' | 'adrenaline'): void {
+    if (!this.canTrigger('recovery_pickup', 200, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.42);
+
+    const notes =
+      kind === 'adrenaline'
+        ? [493.88, 659.25, 880]
+        : kind === 'painkiller'
+          ? [392, 523.25]
+          : [349.23, 440];
+    notes.forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = kind === 'adrenaline' ? 'triangle' : 'sine';
+      const t = now + i * 0.065;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.15, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.28);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.3);
     });
   }
 

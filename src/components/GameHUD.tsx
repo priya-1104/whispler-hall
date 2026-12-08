@@ -63,8 +63,16 @@ export function GameHUD({
   onInteract,
 }: GameHUDProps) {
   const healthPct = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
+  const staminaPct = Math.max(
+    0,
+    Math.min(100, (hud.stamina / Math.max(1, hud.maxStamina)) * 100)
+  );
   const batteryPct = Math.max(0, Math.min(100, hud.flashlightBattery));
-  const lowHealth = hud.health <= 35;
+  const criticalHealth = hud.health <= 35;
+  const injuredHealth = hud.health <= 65 && !criticalHealth;
+  const lowStamina = hud.isExhausted || staminaPct <= 25;
+  const hasAdrenaline = hud.adrenalineRemaining > 0;
+  const hasRegen = hud.regenRemaining > 0;
   const criticalBattery = batteryPct <= 10;
   const lowBattery = batteryPct <= 25;
   const lowTime = hud.timeRemaining !== null && hud.timeRemaining <= 15;
@@ -86,23 +94,89 @@ export function GameHUD({
               {hud.levelName}
             </span>
             <div className="mt-1 flex items-center gap-3">
-              {/* Health bar + explicit numerical count */}
-              <div className="flex items-center gap-2">
-                <div className="h-2 w-24 overflow-hidden bg-slate-800">
+              {/* Health bar + explicit numerical count + injury/regen state */}
+              <div className="flex items-center gap-2" title="Player Health">
+                <div className="h-2 w-20 overflow-hidden bg-slate-800 sm:w-24">
                   <div
                     className={`h-full transition-all duration-200 ${
-                      lowHealth ? 'bg-red-500' : 'bg-sky-400'
+                      criticalHealth
+                        ? 'bg-red-500'
+                        : injuredHealth
+                          ? 'bg-amber-500'
+                          : 'bg-sky-400'
                     }`}
                     style={{ width: `${healthPct}%` }}
                   />
                 </div>
                 <span
                   className={`font-mono-tabular text-xs font-semibold ${
-                    lowHealth ? 'text-red-400' : 'text-slate-200'
+                    criticalHealth
+                      ? 'text-red-400 animate-pulse'
+                      : injuredHealth
+                        ? 'text-amber-300'
+                        : 'text-slate-200'
                   }`}
                 >
                   HP {hud.health}/{hud.maxHealth}
                 </span>
+                {criticalHealth ? (
+                  <span className="font-mono-tabular text-[11px] font-semibold text-red-400">
+                    Critical
+                  </span>
+                ) : injuredHealth ? (
+                  <span className="font-mono-tabular text-[11px] font-medium text-amber-300">
+                    Injured
+                  </span>
+                ) : null}
+                {hasRegen && (
+                  <span className="font-mono-tabular text-[11px] font-semibold text-emerald-400">
+                    +Regen {hud.regenRemaining}s
+                  </span>
+                )}
+              </div>
+
+              <span aria-hidden="true" className="text-slate-600">
+                ·
+              </span>
+
+              {/* Stamina bar + numerical percentage + sprint/exhausted/rush state */}
+              <div className="flex items-center gap-2" title="Stamina (Hold Shift to Sprint)">
+                <div className="h-2 w-16 overflow-hidden bg-slate-800">
+                  <div
+                    className={`h-full transition-all duration-150 ${
+                      hasAdrenaline
+                        ? 'bg-emerald-400'
+                        : lowStamina
+                          ? 'bg-amber-400'
+                          : 'bg-cyan-400'
+                    }`}
+                    style={{ width: `${staminaPct}%` }}
+                  />
+                </div>
+                <span
+                  className={`font-mono-tabular text-xs font-semibold ${
+                    hasAdrenaline
+                      ? 'text-emerald-300'
+                      : lowStamina
+                        ? 'text-amber-300'
+                        : 'text-slate-200'
+                  }`}
+                >
+                  STM {hud.stamina}%
+                </span>
+                {hasAdrenaline ? (
+                  <span className="font-mono-tabular text-[11px] font-semibold text-emerald-400">
+                    Rush {hud.adrenalineRemaining}s
+                  </span>
+                ) : hud.isExhausted ? (
+                  <span className="font-mono-tabular text-[11px] font-semibold text-amber-400">
+                    Tired
+                  </span>
+                ) : hud.isSprinting ? (
+                  <span className="font-mono-tabular text-[11px] font-medium text-cyan-300">
+                    Sprint
+                  </span>
+                ) : null}
               </div>
 
               <span aria-hidden="true" className="text-slate-600">

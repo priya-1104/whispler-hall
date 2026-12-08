@@ -21,6 +21,12 @@ const INITIAL_HUD: HudSnapshot = {
   levelName: 'Level 1 · Whisper Training',
   health: 100,
   maxHealth: 100,
+  stamina: 100,
+  maxStamina: 100,
+  isSprinting: false,
+  isExhausted: false,
+  adrenalineRemaining: 0,
+  regenRemaining: 0,
   timeRemaining: null,
   elapsedTime: 0,
   whisper: {
@@ -238,6 +244,10 @@ export default function App() {
     engineRef.current?.setTouchVector(vec);
   }, []);
 
+  const handleTouchSprint = useCallback((sprinting: boolean) => {
+    engineRef.current?.setTouchSprinting(sprinting);
+  }, []);
+
   // Global keyboard bindings
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -272,7 +282,13 @@ export default function App() {
 
       if (showAudioSettings) return;
 
-      if (e.code === 'KeyR' && (screen === 'PLAYING' || screen === 'PAUSED' || screen === 'GAME_OVER')) {
+      if (
+        e.code === 'KeyR' &&
+        (screen === 'PLAYING' ||
+          screen === 'PAUSED' ||
+          screen === 'GAME_OVER' ||
+          screen === 'VICTORY')
+      ) {
         e.preventDefault();
         handleRestart();
         return;
@@ -389,6 +405,7 @@ export default function App() {
             <MobileControls
               onMoveVector={handleTouchMove}
               onInteract={handleInteract}
+              onSprintChange={handleTouchSprint}
             />
           )}
         </>
