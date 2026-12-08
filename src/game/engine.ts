@@ -46,6 +46,40 @@ interface VisualRipple {
   isFalse: boolean;
 }
 
+interface RainDrop {
+  x: number;
+  y: number;
+  len: number;
+  speed: number;
+  alpha: number;
+}
+
+interface RainSplash {
+  x: number;
+  y: number;
+  age: number;
+  maxAge: number;
+}
+
+interface CorridorDrip {
+  x: number;
+  y: number;
+  timer: number;
+  interval: number;
+  fallProgress: number;
+  falling: boolean;
+  rippleAge: number;
+}
+
+interface WindowDraft {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  maxAge: number;
+}
+
 type MonsterInvestigateReason = 'footsteps' | 'sound' | 'flashlight' | 'search';
 
 interface MonsterRuntime {
@@ -191,6 +225,21 @@ export class WhisperHallEngine {
   private dustMotes: DustMote[] = [];
   private ripples: VisualRipple[] = [];
 
+  // Dynamic environmental weather system
+  private rainDrops: RainDrop[] = [];
+  private rainSplashes: RainSplash[] = [];
+  private corridorDrips: CorridorDrip[] = [];
+  private windowDrafts: WindowDraft[] = [];
+  private stormIntensity = 0.75;
+  private fogDensityMultiplier = 1.0;
+  private lightningFlash = 0;
+  private lightningCooldown = 5.5;
+  private secondaryBoltTimer = -1;
+  private pendingThunderDelay = -1;
+  private pendingThunderPan = 0;
+  private pendingThunderStrength = 0.8;
+  private currentEnvTint = 0;
+
   // Cached procedural surface textures & lighting state
   private floorPattern: CanvasPattern | null = null;
   private wallPattern: CanvasPattern | null = null;
@@ -318,6 +367,13 @@ export class WhisperHallEngine {
     this.lowBatteryWarned10 = false;
     this.cachedBeamPolygon = null;
     this.cachedBeamStrength = 1;
+    this.stormIntensity = levelId === 3 ? 0.84 : 0.72;
+    this.fogDensityMultiplier = 1.0;
+    this.lightningFlash = 0;
+    this.lightningCooldown = levelId === 3 ? 4.5 + Math.random() * 3 : 6.5 + Math.random() * 4;
+    this.secondaryBoltTimer = -1;
+    this.pendingThunderDelay = -1;
+    this.currentEnvTint = 0;
     this.initParticles();
     this.updateCamera(1);
     this.emitHudSnapshot();
@@ -358,6 +414,8 @@ export class WhisperHallEngine {
     this.paused = paused;
     if (paused) {
       this.audio.setEnemyProximity(0, 0, false);
+      this.audio.setStormAmbience(0, 0);
+      this.audio.setWindowWind(0, 0);
     } else if (this.running) {
       this.lastTimestamp = performance.now();
     }
@@ -993,6 +1051,80 @@ export class WhisperHallEngine {
         alpha: 0.14 + Math.random() * 0.28,
       });
     }
+
+    // Exterior heavy storm rain streaks around building perimeter & outside windows
+    this.rainDrops = [];
+    this.rainSplashes = [];
+    const rainMargin = 280;
+    const rainCount = this.level.singleScreen ? 190 : 320;
+    for (let i = 0; i < rainCount; i++) {
+      this.rainDrops.push({
+        x: -rainMargin + Math.random() * (this.level.worldWidth + rainMargin * 2),
+        y: -rainMargin + Math.random() * (this.level.worldHeight + rainMargin * 2),
+        len: 16 + Math.random() * 18,
+        speed: 620 + Math.random() * 320,
+        alpha: 0.24 + Math.random() * 0.34,
+      });
+    }
+
+    // Corridor & room ceiling water drips (placed over puddles + damp hospital wing ceilings)
+    this.corridorDrips = [];
+    for (let i = 0; i < this.level.puddles.length; i++) {
+      const p = this.level.puddles[i];
+      this.corridorDrips.push({
+        x: p.x + (i % 2 === 0 ? -8 : 10),
+        y: p.y + (i % 2 === 0 ? 3 : -4),
+        timer: Math.random() * 1.8,
+        interval: 1.5 + Math.random() * 1.7,
+        fallProgress: 0,
+        falling: false,
+        rippleAge: 99,
+      });
+    }
+    const extraDripSpots =
+      this.level.id === 3
+        ? [
+            { x: 255, y: 220 },
+            { x: 705, y: 255 },
+            { x: 1180, y: 245 },
+            { x: 1840, y: 215 },
+            { x: 350, y: 840 },
+          ]
+        : this.level.id === 2
+          ? [
+              { x: 520, y: 400 },
+              { x: 1090, y: 230 },
+              { x: 1760, y: 580 },
+            ]
+          : [{ x: 530, y: 185 }];
+    for (const spot of extraDripSpots) {
+      this.corridorDrips.push({
+        x: spot.x,
+        y: spot.y,
+        timer: Math.random() * 2.4,
+        interval: 2.1 + Math.random() * 2.2,
+        fallProgress: 0,
+        falling: false,
+        rippleAge: 99,
+      });
+    }
+
+    // Broken window draft mist particles
+    this.windowDrafts = [];
+    for (const win of this.level.windows ?? []) {
+      if (!win.broken) continue;
+      const isTop = win.y < this.level.worldHeight / 2;
+      for (let i = 0; i < 6; i++) {
+        this.windowDrafts.push({
+          x: win.x + Math.random() * win.w,
+          y: win.y + (isTop ? win.h + 4 : -4),
+          vx: (Math.random() - 0.2) * 36,
+          vy: (isTop ? 1 : -1) * (42 + Math.random() * 38),
+          age: Math.random() * 1.1,
+          maxAge: 0.9 + Math.random() * 0.6,
+        });
+      }
+    }
   }
 
   private loop = (timestamp: number): void => {
@@ -1129,6 +1261,7 @@ export class WhisperHallEngine {
       this.blockerStunTimer = Math.max(0, this.blockerStunTimer - dt);
     }
     this.updateMovingBlockers(dt);
+    this.updateWeather(dt);
     this.updateHospitalMonster(dt);
     this.updateShadows(dt);
     this.updateWhispers(dt);
@@ -2463,10 +2596,178 @@ export class WhisperHallEngine {
     }
   }
 
+  private updateWeather(dt: number): void {
+    // 1. Storm intensity & fog density slow atmospheric oscillation
+    const stormWave = Math.sin(this.elapsedTime * 0.16) * 0.5 + 0.5;
+    const squall = Math.sin(this.elapsedTime * 0.07 + 1.4) * 0.5 + 0.5;
+    const baseStorm = this.level.id === 3 ? 0.72 : 0.6;
+    this.stormIntensity = Math.min(1, baseStorm + stormWave * 0.22 + squall * 0.14);
+
+    const fogWave = Math.sin(this.elapsedTime * 0.21 + 0.9) * 0.5 + 0.5;
+    this.fogDensityMultiplier = 0.68 + fogWave * 0.56 + squall * 0.26;
+    this.currentEnvTint = Math.sin(this.elapsedTime * 0.35) * 0.5 + 0.5;
+
+    // 2. Lightning strikes + synchronized delayed thunder
+    if (this.lightningFlash > 0) {
+      this.lightningFlash = Math.max(0, this.lightningFlash - dt * 2.45);
+    }
+    if (this.secondaryBoltTimer > 0) {
+      this.secondaryBoltTimer -= dt;
+      if (this.secondaryBoltTimer <= 0) {
+        this.lightningFlash = Math.max(this.lightningFlash, 0.88);
+        this.secondaryBoltTimer = -1;
+      }
+    }
+
+    if (this.pendingThunderDelay > 0) {
+      this.pendingThunderDelay -= dt;
+      if (this.pendingThunderDelay <= 0) {
+        this.pendingThunderDelay = -1;
+        this.audio.playThunder(
+          this.pendingThunderPan,
+          this.pendingThunderStrength
+        );
+        this.shakeIntensity = Math.max(
+          this.shakeIntensity,
+          2.2 * this.pendingThunderStrength
+        );
+      }
+    }
+
+    this.lightningCooldown -= dt * (0.75 + this.stormIntensity * 0.45);
+    if (this.lightningCooldown <= 0) {
+      this.lightningCooldown =
+        (this.level.id === 3 ? 8.5 : 11.5) + Math.random() * 8.5;
+      this.lightningFlash = 1.0;
+      if (Math.random() < 0.72) {
+        this.secondaryBoltTimer = 0.09 + Math.random() * 0.08;
+      }
+      this.pendingThunderDelay = 0.16 + Math.random() * 0.36;
+      this.pendingThunderPan = Math.random() * 1.4 - 0.7;
+      this.pendingThunderStrength = 0.65 + this.stormIntensity * 0.35;
+    }
+
+    // 3. Window proximity -> synchronized rain clarity & broken-window wind audio
+    const windows = this.level.windows ?? [];
+    let nearestAnyDist = Infinity;
+    let nearestBrokenDist = Infinity;
+    let nearestBrokenPan = 0;
+
+    for (const win of windows) {
+      const wx = win.x + win.w / 2;
+      const wy = win.y + win.h / 2;
+      const d = Math.hypot(wx - this.player.x, wy - this.player.y);
+      if (d < nearestAnyDist) nearestAnyDist = d;
+      if (win.broken && d < nearestBrokenDist) {
+        nearestBrokenDist = d;
+        nearestBrokenPan = Math.max(
+          -0.95,
+          Math.min(0.95, (wx - this.player.x) / 320)
+        );
+      }
+    }
+
+    const nearWindowFactor =
+      nearestAnyDist < 340 ? Math.max(0, 1 - nearestAnyDist / 340) : 0;
+    const brokenWindProx =
+      nearestBrokenDist < 300 ? Math.max(0, 1 - nearestBrokenDist / 300) : 0;
+
+    this.audio.setStormAmbience(this.stormIntensity, nearWindowFactor);
+    this.audio.setWindowWind(brokenWindProx, nearestBrokenPan);
+
+    // 4. Exterior heavy rain streaks & splashes
+    const rainMargin = 280;
+    const minX = -rainMargin;
+    const maxX = this.level.worldWidth + rainMargin;
+    const minY = -rainMargin;
+    const maxY = this.level.worldHeight + rainMargin;
+    const windSlope = -0.34;
+
+    for (const drop of this.rainDrops) {
+      const fall = drop.speed * (0.85 + this.stormIntensity * 0.35) * dt;
+      drop.y += fall;
+      drop.x += fall * windSlope;
+      if (drop.y > maxY) {
+        drop.y = minY - Math.random() * 40;
+        drop.x = minX + Math.random() * (maxX - minX);
+      }
+      if (drop.x < minX) drop.x = maxX;
+    }
+
+    if (windows.length > 0 && Math.random() < 0.45 * this.stormIntensity) {
+      const pick = windows[Math.floor(Math.random() * windows.length)];
+      this.rainSplashes.push({
+        x: pick.x + Math.random() * pick.w,
+        y:
+          pick.y < this.level.worldHeight / 2
+            ? pick.y - 3
+            : pick.y + pick.h + 3,
+        age: 0,
+        maxAge: 0.28 + Math.random() * 0.16,
+      });
+    }
+    for (let i = this.rainSplashes.length - 1; i >= 0; i--) {
+      this.rainSplashes[i].age += dt;
+      if (this.rainSplashes[i].age >= this.rainSplashes[i].maxAge) {
+        this.rainSplashes.splice(i, 1);
+      }
+    }
+
+    // 5. Broken window inward wind-mist streaks
+    const brokenWindows = windows.filter((w) => w.broken);
+    for (const wd of this.windowDrafts) {
+      wd.age += dt;
+      wd.x += wd.vx * dt;
+      wd.y += wd.vy * dt;
+      if (wd.age >= wd.maxAge && brokenWindows.length > 0) {
+        const w = brokenWindows[Math.floor(Math.random() * brokenWindows.length)];
+        const isTop = w.y < this.level.worldHeight / 2;
+        wd.x = w.x + 6 + Math.random() * Math.max(8, w.w - 12);
+        wd.y = w.y + (isTop ? w.h + 2 : -2);
+        wd.vx = (Math.random() - 0.35) * 44;
+        wd.vy = (isTop ? 1 : -1) * (46 + Math.random() * 42);
+        wd.age = 0;
+        wd.maxAge = 0.75 + Math.random() * 0.55;
+      }
+    }
+
+    // 6. Corridor ceiling water drips & synchronized puddle ripples + spatial drip SFX
+    for (const drip of this.corridorDrips) {
+      if (drip.rippleAge < 1.2) {
+        drip.rippleAge += dt;
+      }
+      if (!drip.falling) {
+        drip.timer -= dt;
+        if (drip.timer <= 0) {
+          drip.falling = true;
+          drip.fallProgress = 0;
+        }
+      } else {
+        drip.fallProgress += dt * 3.1;
+        if (drip.fallProgress >= 1) {
+          drip.falling = false;
+          drip.fallProgress = 0;
+          drip.rippleAge = 0;
+          drip.timer = drip.interval * (0.75 + Math.random() * 0.5);
+
+          const dist = Math.hypot(drip.x - this.player.x, drip.y - this.player.y);
+          if (dist < 440) {
+            const pan = Math.max(
+              -0.95,
+              Math.min(0.95, (drip.x - this.player.x) / 340)
+            );
+            this.audio.playWaterDrip(pan, Math.max(0.15, 1 - dist / 440));
+          }
+        }
+      }
+    }
+  }
+
   private updateParticles(dt: number): void {
+    const gustMult = 0.85 + this.stormIntensity * 0.45;
     for (const f of this.fogPuffs) {
-      f.x += f.vx * dt;
-      f.y += f.vy * dt;
+      f.x += f.vx * gustMult * dt;
+      f.y += f.vy * gustMult * dt;
       if (f.x < -f.radius) f.x = this.level.worldWidth + f.radius;
       if (f.x > this.level.worldWidth + f.radius) f.x = -f.radius;
       if (f.y < -f.radius) f.y = this.level.worldHeight + f.radius;
@@ -2493,6 +2794,7 @@ export class WhisperHallEngine {
   private updateCamera(dt: number): void {
     const viewW = this.canvas.width;
     const viewH = this.canvas.height;
+    const stormMargin = 46;
 
     let targetX: number;
     let targetY: number;
@@ -2501,8 +2803,11 @@ export class WhisperHallEngine {
       targetX = (this.level.worldWidth - viewW) / 2;
     } else {
       targetX = Math.max(
-        0,
-        Math.min(this.level.worldWidth - viewW, this.player.x - viewW / 2)
+        -stormMargin,
+        Math.min(
+          this.level.worldWidth - viewW + stormMargin,
+          this.player.x - viewW / 2
+        )
       );
     }
 
@@ -2510,8 +2815,11 @@ export class WhisperHallEngine {
       targetY = (this.level.worldHeight - viewH) / 2;
     } else {
       targetY = Math.max(
-        0,
-        Math.min(this.level.worldHeight - viewH, this.player.y - viewH / 2)
+        -stormMargin,
+        Math.min(
+          this.level.worldHeight - viewH + stormMargin,
+          this.player.y - viewH / 2
+        )
       );
     }
 
@@ -2742,10 +3050,12 @@ export class WhisperHallEngine {
     ctx.save();
     ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
 
+    this.renderExteriorStormGround(ctx);
     this.renderCorridorFloor(ctx);
     this.renderBloodStainsAndClues(ctx);
     this.renderRoomLabels(ctx);
     this.renderPuddles(ctx);
+    this.renderCorridorDrips(ctx);
     this.renderObstacleShadows(ctx);
     this.renderHidingSpots(ctx);
     this.renderPowerPanel(ctx);
@@ -2757,6 +3067,7 @@ export class WhisperHallEngine {
     this.renderObstacles(ctx);
     this.renderDoors(ctx);
     this.renderWindows(ctx);
+    this.renderWindowDrafts(ctx);
     this.renderFluorescentFixtures(ctx);
     this.renderShadows(ctx);
     this.renderMovingBlockers(ctx);
@@ -2772,10 +3083,17 @@ export class WhisperHallEngine {
 
     ctx.save();
     ctx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
+    this.renderExteriorHeavyRain(ctx);
     this.renderLitDustSparkles(ctx);
     this.renderBeamDetectedHighlights(ctx);
     this.renderWhisperRipples(ctx);
     ctx.restore();
+
+    // Lightning atmospheric flash across viewport
+    if (this.lightningFlash > 0.02) {
+      ctx.fillStyle = `rgba(191, 219, 254, ${0.16 * this.lightningFlash})`;
+      ctx.fillRect(0, 0, w, h);
+    }
 
     // Subtle horror vignette framing
     const vignette = ctx.createRadialGradient(
@@ -3513,22 +3831,63 @@ export class WhisperHallEngine {
     ctx.restore();
   }
 
+  private renderExteriorStormGround(ctx: CanvasRenderingContext2D): void {
+    const { worldWidth, worldHeight } = this.level;
+    const flashBoost = this.lightningFlash * 0.24;
+    ctx.save();
+    ctx.fillStyle = `rgba(12, 20, 34, ${0.42 + flashBoost})`;
+    const pad = 400;
+    ctx.fillRect(-pad, -pad, worldWidth + pad * 2, pad);
+    ctx.fillRect(-pad, worldHeight, worldWidth + pad * 2, pad);
+    ctx.fillRect(-pad, 0, pad, worldHeight);
+    ctx.fillRect(worldWidth, 0, pad, worldHeight);
+    ctx.restore();
+  }
+
+  private renderCorridorDrips(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    for (const d of this.corridorDrips) {
+      if (d.rippleAge < 0.75) {
+        const t = d.rippleAge / 0.75;
+        const r = 3 + t * 24;
+        ctx.strokeStyle = `rgba(125, 211, 252, ${(1 - t) * 0.45})`;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, r, r * 0.52, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      if (d.falling) {
+        const dropY = d.y - 32 * (1 - d.fallProgress);
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(d.x, dropY - 7);
+        ctx.lineTo(d.x, dropY);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
   private renderWindows(ctx: CanvasRenderingContext2D): void {
     if (!this.level.windows) return;
+    const flash = this.lightningFlash;
     for (const win of this.level.windows) {
       ctx.save();
-      ctx.fillStyle = '#071324';
+      ctx.fillStyle = flash > 0.05 ? '#1e3a5f' : '#071324';
       ctx.fillRect(win.x, win.y, win.w, win.h);
 
-      // Subtle moonlight sheen inside glass panes
+      // Stormy moonlight & lightning sheen inside glass panes
       const sheen = ctx.createLinearGradient(win.x, win.y, win.x + win.w, win.y + win.h);
-      sheen.addColorStop(0, 'rgba(125, 211, 252, 0.16)');
-      sheen.addColorStop(0.5, 'rgba(56, 189, 248, 0.04)');
-      sheen.addColorStop(1, 'rgba(125, 211, 252, 0.12)');
+      sheen.addColorStop(0, `rgba(147, 197, 253, ${0.18 + flash * 0.65})`);
+      sheen.addColorStop(0.5, `rgba(56, 189, 248, ${0.06 + flash * 0.4})`);
+      sheen.addColorStop(1, `rgba(147, 197, 253, ${0.14 + flash * 0.55})`);
       ctx.fillStyle = sheen;
       ctx.fillRect(win.x + 1, win.y + 1, win.w - 2, win.h - 2);
 
-      ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+      ctx.strokeStyle = win.broken
+        ? `rgba(186, 230, 253, ${0.55 + flash * 0.45})`
+        : 'rgba(125, 211, 252, 0.35)';
       ctx.lineWidth = 1.2;
       ctx.strokeRect(win.x, win.y, win.w, win.h);
 
@@ -3541,8 +3900,82 @@ export class WhisperHallEngine {
         ctx.lineTo(bx, win.y + win.h);
         ctx.stroke();
       }
+
+      // Broken window jagged glass gap & frost shards
+      if (win.broken) {
+        ctx.fillStyle = 'rgba(2, 6, 14, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(win.x + win.w * 0.32, win.y + 1);
+        ctx.lineTo(win.x + win.w * 0.46, win.y + win.h * 0.55);
+        ctx.lineTo(win.x + win.w * 0.58, win.y + 2);
+        ctx.lineTo(win.x + win.w * 0.66, win.y + win.h - 1);
+        ctx.lineTo(win.x + win.w * 0.38, win.y + win.h - 2);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.7)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(win.x + win.w * 0.24, win.y + 2);
+        ctx.lineTo(win.x + win.w * 0.36, win.y + win.h * 0.6);
+        ctx.moveTo(win.x + win.w * 0.68, win.y + 2);
+        ctx.lineTo(win.x + win.w * 0.56, win.y + win.h * 0.72);
+        ctx.stroke();
+      }
       ctx.restore();
     }
+  }
+
+  private renderWindowDrafts(ctx: CanvasRenderingContext2D): void {
+    if (this.windowDrafts.length === 0) return;
+    ctx.save();
+    for (const wd of this.windowDrafts) {
+      const life = Math.sin((wd.age / wd.maxAge) * Math.PI);
+      ctx.strokeStyle = `rgba(186, 230, 253, ${0.28 * life * this.stormIntensity})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(wd.x, wd.y);
+      ctx.lineTo(wd.x - wd.vx * 0.16, wd.y - wd.vy * 0.16);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private renderExteriorHeavyRain(ctx: CanvasRenderingContext2D): void {
+    const { worldWidth, worldHeight } = this.level;
+    const flashBoost = this.lightningFlash * 0.35;
+    ctx.save();
+
+    // Clip outside the building perimeter so heavy rain visibly pours outside & at window borders
+    ctx.beginPath();
+    ctx.rect(-360, -360, worldWidth + 720, worldHeight + 720);
+    ctx.rect(6, 6, worldWidth - 12, worldHeight - 12);
+    ctx.clip('evenodd');
+
+    for (const drop of this.rainDrops) {
+      ctx.strokeStyle = `rgba(147, 197, 253, ${Math.min(
+        0.85,
+        (drop.alpha + flashBoost) * this.stormIntensity
+      )})`;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(drop.x, drop.y);
+      ctx.lineTo(drop.x - drop.len * 0.34, drop.y + drop.len);
+      ctx.stroke();
+    }
+
+    // Raindrop splashes along window sills
+    for (const sp of this.rainSplashes) {
+      const t = sp.age / sp.maxAge;
+      const r = 2 + t * 8;
+      ctx.strokeStyle = `rgba(186, 230, 253, ${(1 - t) * (0.4 + flashBoost)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.ellipse(sp.x, sp.y, r, r * 0.45, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
   }
 
   private renderDoors(ctx: CanvasRenderingContext2D): void {
@@ -4022,14 +4455,17 @@ export class WhisperHallEngine {
   }
 
   private renderFogAndDust(ctx: CanvasRenderingContext2D): void {
+    const fogMult = this.fogDensityMultiplier;
     for (const f of this.fogPuffs) {
-      const grad = ctx.createRadialGradient(f.x, f.y, 10, f.x, f.y, f.radius);
-      grad.addColorStop(0, `rgba(148, 163, 184, ${f.alpha})`);
-      grad.addColorStop(0.55, `rgba(100, 116, 139, ${f.alpha * 0.45})`);
+      const a = Math.min(0.26, f.alpha * fogMult);
+      const r = f.radius * (0.9 + fogMult * 0.12);
+      const grad = ctx.createRadialGradient(f.x, f.y, 10, f.x, f.y, r);
+      grad.addColorStop(0, `rgba(148, 163, 184, ${a})`);
+      grad.addColorStop(0.55, `rgba(100, 116, 139, ${a * 0.45})`);
       grad.addColorStop(1, 'rgba(148, 163, 184, 0)');
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+      ctx.arc(f.x, f.y, r, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -4191,13 +4627,41 @@ export class WhisperHallEngine {
 
     lCtx.clearRect(0, 0, w, h);
 
-    const baseDarkness = this.globalPowerOutageTimer > 0 ? 0.96 : 0.915;
+    // Dynamic environmental lighting: storm density, power state, and lightning room illumination
+    const stormShift =
+      (this.stormIntensity - 0.72) * 0.045 +
+      (this.fogDensityMultiplier - 1.0) * 0.025 +
+      (this.currentEnvTint - 0.5) * 0.015;
+    const powerShift = this.level.powerPanel?.solved ? -0.04 : 0;
+    const rawDarkness =
+      (this.globalPowerOutageTimer > 0 ? 0.96 : 0.915) + stormShift + powerShift;
+    const lightningCut = this.lightningFlash * 0.56;
+    const baseDarkness = Math.max(0.32, Math.min(0.965, rawDarkness - lightningCut));
+
     lCtx.fillStyle = `rgba(3, 5, 9, ${baseDarkness})`;
     lCtx.fillRect(0, 0, w, h);
 
     lCtx.save();
     lCtx.translate(-this.camera.x + shakeX, -this.camera.y + shakeY);
     lCtx.globalCompositeOperation = 'destination-out';
+
+    // Window moonlight & lightning shafts punching darkness inside rooms
+    for (const win of this.level.windows ?? []) {
+      const wx = win.x + win.w / 2;
+      const isTop = win.y < this.level.worldHeight / 2;
+      const wy = isTop ? win.y + win.h : win.y;
+      const reach = (win.broken ? 145 : 105) + this.lightningFlash * 220;
+      const dir = isTop ? 1 : -1;
+      const baseAlpha = (win.broken ? 0.34 : 0.2) + this.lightningFlash * 0.62;
+
+      const wg = lCtx.createRadialGradient(wx, wy, 6, wx, wy + dir * reach * 0.45, reach);
+      wg.addColorStop(0, `rgba(255, 255, 255, ${Math.min(0.96, baseAlpha)})`);
+      wg.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      lCtx.fillStyle = wg;
+      lCtx.beginPath();
+      lCtx.arc(wx, wy + dir * reach * 0.3, reach, 0, Math.PI * 2);
+      lCtx.fill();
+    }
 
     const haloRadius = this.player.isHiding ? 62 : 88;
     const halo = lCtx.createRadialGradient(
@@ -4413,6 +4877,28 @@ export class WhisperHallEngine {
       this.ctx.fillStyle = tint;
       this.ctx.beginPath();
       this.ctx.arc(al.x, al.y, al.radius, 0, Math.PI * 2);
+      this.ctx.fill();
+    }
+
+    // Cool blue-white lightning & storm moonlight beams spilling inward from windows
+    for (const win of this.level.windows ?? []) {
+      const wx = win.x + win.w / 2;
+      const isTop = win.y < this.level.worldHeight / 2;
+      const wy = isTop ? win.y + win.h : win.y;
+      const dir = isTop ? 1 : -1;
+      const reach = (win.broken ? 130 : 85) + this.lightningFlash * 195;
+      const beamAlpha =
+        (win.broken ? 0.08 : 0.04) + this.lightningFlash * 0.24;
+      const wBeam = this.ctx.createLinearGradient(wx, wy, wx, wy + dir * reach);
+      wBeam.addColorStop(0, `rgba(186, 230, 253, ${beamAlpha})`);
+      wBeam.addColorStop(1, 'rgba(147, 197, 253, 0)');
+      this.ctx.fillStyle = wBeam;
+      this.ctx.beginPath();
+      this.ctx.moveTo(win.x, wy);
+      this.ctx.lineTo(win.x + win.w, wy);
+      this.ctx.lineTo(win.x + win.w + 42, wy + dir * reach);
+      this.ctx.lineTo(win.x - 42, wy + dir * reach);
+      this.ctx.closePath();
       this.ctx.fill();
     }
     this.ctx.restore();

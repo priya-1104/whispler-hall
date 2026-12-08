@@ -191,10 +191,10 @@ function createLevel1Training(): LevelConfig {
     ],
     windows: [
       { x: 140, y: 8, w: 72, h: 14 },
-      { x: 460, y: 8, w: 72, h: 14 },
+      { x: 460, y: 8, w: 72, h: 14, broken: true },
       { x: 780, y: 8, w: 72, h: 14 },
       { x: 360, y: H - 22, w: 72, h: 14 },
-      { x: 680, y: H - 22, w: 72, h: 14 },
+      { x: 680, y: H - 22, w: 72, h: 14, broken: true },
     ],
     batteryPickups: [
       {
@@ -759,12 +759,12 @@ function createLevel2Haunted(): LevelConfig {
     ],
     windows: [
       { x: 130, y: 8, w: 80, h: 14 },
-      { x: 720, y: 8, w: 80, h: 14 },
-      { x: 1380, y: 8, w: 80, h: 14 },
+      { x: 720, y: 8, w: 80, h: 14, broken: true },
+      { x: 1380, y: 8, w: 80, h: 14, broken: true },
       { x: 1810, y: 8, w: 80, h: 14 },
-      { x: 380, y: H - 22, w: 80, h: 14 },
+      { x: 380, y: H - 22, w: 80, h: 14, broken: true },
       { x: 1420, y: H - 22, w: 80, h: 14 },
-      { x: 1810, y: H - 22, w: 80, h: 14 },
+      { x: 1810, y: H - 22, w: 80, h: 14, broken: true },
     ],
   };
 }
@@ -941,13 +941,13 @@ function createLevel3Hospital(): LevelConfig {
       { x: 1060, y: 760, rx: 46, ry: 20 },
     ],
     windows: [
-      { x: 540, y: 8, w: 80, h: 14 },
+      { x: 540, y: 8, w: 80, h: 14, broken: true },
       { x: 1080, y: 8, w: 80, h: 14 },
-      { x: 1620, y: 8, w: 80, h: 14 },
+      { x: 1620, y: 8, w: 80, h: 14, broken: true },
       { x: 2020, y: 8, w: 80, h: 14 },
-      { x: 240, y: H - 22, w: 80, h: 14 },
+      { x: 240, y: H - 22, w: 80, h: 14, broken: true },
       { x: 860, y: H - 22, w: 80, h: 14 },
-      { x: 1600, y: H - 22, w: 80, h: 14 },
+      { x: 1600, y: H - 22, w: 80, h: 14, broken: true },
     ],
     accessCards: [
       {

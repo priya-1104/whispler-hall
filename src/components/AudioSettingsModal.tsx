@@ -37,8 +37,8 @@ export function AudioSettingsModal({
     },
     {
       key: 'ambienceEnabled',
-      label: 'Distant Footsteps & Hospital Sounds',
-      description: 'Unseen hallway steps, dripping water, gurneys, and vents',
+      label: 'Storm Weather & Corridor Ambience',
+      description: 'Heavy exterior rain, thunder, window wind drafts, dripping water, and distant steps',
     },
     {
       key: 'suddenEventsEnabled',

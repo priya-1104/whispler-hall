@@ -57,6 +57,13 @@ export class HorrorAudioEngine {
   private proximityPanner: StereoPannerNode | null = null;
   private proximityFilter: BiquadFilterNode | null = null;
 
+  // Dynamic environmental weather beds (exterior rain & broken-window wind draft)
+  private rainGain: GainNode | null = null;
+  private rainFilter: BiquadFilterNode | null = null;
+  private windGain: GainNode | null = null;
+  private windPanner: StereoPannerNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+
   // Anti-overlap voice tracking & cooldowns
   private activeVoices = 0;
   private cooldowns = new Map<string, number>();
@@ -237,8 +244,12 @@ export class HorrorAudioEngine {
     this.saveSettings();
     this.init();
     this.applySettingsToGains();
-    if (this.settings.muted) {
-      this.setEnemyProximity(0, 0, false);
+    if (this.settings.muted || !this.settings.ambienceEnabled) {
+      if (this.settings.muted) {
+        this.setEnemyProximity(0, 0, false);
+      }
+      this.setStormAmbience(0, 0);
+      this.setWindowWind(0, 0);
     }
     return this.getSettings();
   }
@@ -365,6 +376,66 @@ export class HorrorAudioEngine {
       airSrc.start(now);
 
       this.ambienceNodes.push(airSrc, airFilter, airGain);
+
+      // 2b. Heavy storm rain outside the building (low-passed indoors, brighter near windows)
+      const rainSrc = this.ctx.createBufferSource();
+      rainSrc.buffer = this.noiseBuffer;
+      rainSrc.loop = true;
+
+      const rainFilter = this.ctx.createBiquadFilter();
+      rainFilter.type = 'lowpass';
+      rainFilter.frequency.setValueAtTime(620, now);
+      rainFilter.Q.setValueAtTime(0.8, now);
+
+      const rainGain = this.ctx.createGain();
+      rainGain.gain.setValueAtTime(0.001, now);
+      rainGain.gain.linearRampToValueAtTime(0.16, now + 1.8);
+
+      rainSrc.connect(rainFilter);
+      rainFilter.connect(rainGain);
+      rainGain.connect(this.ambienceGain);
+      rainSrc.start(now, 0.4);
+
+      this.rainFilter = rainFilter;
+      this.rainGain = rainGain;
+      this.ambienceNodes.push(rainSrc, rainFilter, rainGain);
+
+      // 2c. Broken-window howling cold wind draft (swells near shattered windows)
+      const windSrc = this.ctx.createBufferSource();
+      windSrc.buffer = this.noiseBuffer;
+      windSrc.loop = true;
+
+      const windFilter = this.ctx.createBiquadFilter();
+      windFilter.type = 'bandpass';
+      windFilter.frequency.setValueAtTime(520, now);
+      windFilter.Q.setValueAtTime(4.8, now);
+
+      const windLfo = this.ctx.createOscillator();
+      const windLfoGain = this.ctx.createGain();
+      windLfo.type = 'sine';
+      windLfo.frequency.setValueAtTime(0.28, now);
+      windLfoGain.gain.setValueAtTime(160, now);
+      windLfo.connect(windLfoGain);
+      windLfoGain.connect(windFilter.frequency);
+
+      const windPanner = this.ctx.createStereoPanner();
+      windPanner.pan.setValueAtTime(0, now);
+
+      const windGain = this.ctx.createGain();
+      windGain.gain.setValueAtTime(0, now);
+
+      windSrc.connect(windFilter);
+      windFilter.connect(windGain);
+      windGain.connect(windPanner);
+      windPanner.connect(this.ambienceGain);
+
+      windSrc.start(now, 1.1);
+      windLfo.start(now);
+
+      this.windFilter = windFilter;
+      this.windPanner = windPanner;
+      this.windGain = windGain;
+      this.ambienceNodes.push(windSrc, windFilter, windLfo, windLfoGain, windGain, windPanner);
     }
 
     // 3. Generative haunted piano / bowed-glass background score
@@ -420,6 +491,11 @@ export class HorrorAudioEngine {
       }
     }
     this.ambienceNodes = [];
+    this.rainGain = null;
+    this.rainFilter = null;
+    this.windGain = null;
+    this.windPanner = null;
+    this.windFilter = null;
     this.setEnemyProximity(0, 0, false);
   }
 
@@ -1528,6 +1604,133 @@ export class HorrorAudioEngine {
       osc.start(t);
       osc.stop(t + 0.3);
     });
+  }
+
+  // ==================== DYNAMIC WEATHER AUDIO ====================
+
+  public setStormAmbience(
+    rainIntensity: number,
+    nearWindowFactor: number
+  ): void {
+    if (!this.ctx || !this.rainGain || !this.rainFilter) return;
+    const now = this.ctx.currentTime;
+    const active =
+      this.ambienceRunning &&
+      !this.settings.muted &&
+      this.settings.ambienceEnabled;
+    const clampedRain = active ? Math.max(0, Math.min(1, rainIntensity)) : 0;
+    const clampedWindow = Math.max(0, Math.min(1, nearWindowFactor));
+
+    const targetGain = clampedRain * (0.14 + clampedWindow * 0.22);
+    const targetCutoff = 540 + clampedRain * 380 + clampedWindow * 1450;
+
+    this.rainGain.gain.setTargetAtTime(targetGain, now, 0.22);
+    this.rainFilter.frequency.setTargetAtTime(targetCutoff, now, 0.22);
+  }
+
+  public setWindowWind(proximity: number, pan: number): void {
+    if (!this.ctx || !this.windGain || !this.windPanner || !this.windFilter) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const active =
+      this.ambienceRunning &&
+      !this.settings.muted &&
+      this.settings.ambienceEnabled;
+    const clamped = active ? Math.max(0, Math.min(1, proximity)) : 0;
+
+    this.windGain.gain.setTargetAtTime(clamped * clamped * 0.42, now, 0.14);
+    this.windPanner.pan.setTargetAtTime(
+      Math.max(-0.95, Math.min(0.95, pan)),
+      now,
+      0.12
+    );
+    this.windFilter.frequency.setTargetAtTime(420 + clamped * 340, now, 0.18);
+  }
+
+  public playWaterDrip(pan = 0, distanceFactor = 0.6): void {
+    if (!this.settings.ambienceEnabled) return;
+    if (!this.canTrigger('water_drip', 210)) return;
+    if (!this.ctx || !this.ambienceGain) return;
+
+    const now = this.ctx.currentTime;
+    const level = Math.max(0.02, Math.min(0.16, distanceFactor * 0.15));
+    this.reserveVoice(0.14);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.95, Math.min(0.95, pan)), now);
+    panner.connect(this.ambienceGain);
+    if (this.echoInput) {
+      panner.connect(this.echoInput);
+    }
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    const baseHz = 1080 + Math.random() * 320;
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(baseHz, now);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 1.72, now + 0.055);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(level, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
+
+    osc.connect(gain);
+    gain.connect(panner);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  public playThunder(pan = 0, strength = 0.85): void {
+    if (!this.settings.ambienceEnabled) return;
+    if (!this.canTrigger('thunder', 2800, true)) return;
+    if (!this.ctx || !this.sfxGain || !this.noiseBuffer) return;
+
+    const now = this.ctx.currentTime;
+    const s = Math.max(0.3, Math.min(1, strength));
+    this.reserveVoice(2.9);
+
+    const panner = this.ctx.createStereoPanner();
+    panner.pan.setValueAtTime(Math.max(-0.9, Math.min(0.9, pan)), now);
+    panner.connect(this.sfxGain);
+    if (this.echoInput) {
+      panner.connect(this.echoInput);
+    }
+
+    // 1. Sub-bass pressure boom
+    const sub = this.ctx.createOscillator();
+    const subGain = this.ctx.createGain();
+    sub.type = 'sine';
+    sub.frequency.setValueAtTime(68, now);
+    sub.frequency.exponentialRampToValueAtTime(26, now + 1.15);
+    subGain.gain.setValueAtTime(0.0001, now);
+    subGain.gain.linearRampToValueAtTime(0.32 * s, now + 0.04);
+    subGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.35);
+    sub.connect(subGain);
+    subGain.connect(panner);
+    sub.start(now);
+    sub.stop(now + 1.4);
+
+    // 2. Rolling storm noise rumble
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(520 * s + 180, now);
+    filter.frequency.exponentialRampToValueAtTime(95, now + 2.6);
+
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(0.0001, now);
+    nGain.gain.linearRampToValueAtTime(0.42 * s, now + 0.08);
+    nGain.gain.linearRampToValueAtTime(0.24 * s, now + 0.75);
+    nGain.gain.exponentialRampToValueAtTime(0.0001, now + 2.75);
+
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(panner);
+    noise.start(now, Math.random() * 0.3, 2.8);
+    noise.stop(now + 2.85);
   }
 
   private playDistantCorridorSound(): void {

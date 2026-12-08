@@ -230,7 +230,13 @@ export interface LevelConfig {
   movingBlockers: MovingBlocker[];
   shadows: ShadowApparition[];
   puddles: Array<{ x: number; y: number; rx: number; ry: number }>;
-  windows?: Array<{ x: number; y: number; w: number; h: number }>;
+  windows?: Array<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    broken?: boolean;
+  }>;
   tutorialPrompts?: Array<{
     id: string;
     x: number;
