@@ -37,9 +37,9 @@ const DIFFICULTY_OPTIONS: Array<{
   label: string;
   hint: string;
 }> = [
-  { id: 'STORY', label: 'Cautious', hint: 'Slower threats · Softer hearing' },
-  { id: 'SURVIVAL', label: 'Standard', hint: 'Balanced hearing · Checks 2 spots' },
-  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Acute hearing · Relentless search' },
+  { id: 'STORY', label: 'Cautious', hint: 'Generous relief · Soft hearing' },
+  { id: 'SURVIVAL', label: 'Standard', hint: 'Dynamic tension · Balanced hunt' },
+  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Keen hearing · Intense pacing' },
 ];
 
 function formatDifficultyLabel(diff?: DifficultyMode): string {

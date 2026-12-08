@@ -1,4 +1,9 @@
 import { HorrorAudioEngine } from './audio';
+import {
+  HorrorDirector,
+  type DirectorEventKind,
+  type DirectorFrameOutput,
+} from './director';
 import { createLevel } from './levels';
 import type {
   AccessCardItem,
@@ -259,12 +264,28 @@ export class WhisperHallEngine {
   private statusBanner: string | null = null;
   private statusBannerTimer = 0;
   private globalPowerOutageTimer = 0;
-  private nextPowerOutageIn = 14;
   private hudSyncTimer = 0;
+
+  // Algorithmic Horror Director & dynamic pacing state
+  private director = new HorrorDirector();
+  private directorState: DirectorFrameOutput = {
+    phase: 'BUILD_UP',
+    tension: 0.24,
+    progressRatio: 0,
+    monsterSpeedFactor: 1,
+    blockerSpeedFactor: 1,
+    monsterSenseFactor: 1,
+    fogIntensityBias: 1,
+    stormIntensityBias: 1,
+    shadowSpawnFactor: 1,
+    nudgeMonsterNearPlayer: false,
+    antiCampWarning: false,
+    eventToTrigger: null,
+    outageDuration: 2.6,
+  };
 
   // Level 3 special events & state
   private jumpScareAlpha = 0;
-  private nextRandomEventIn = 11;
   private jumpScareTriggered = false;
   private blockerStunTimer = 0;
   private activeWhisperTarget: Vec2 = { x: 0, y: 0 };
@@ -401,11 +422,25 @@ export class WhisperHallEngine {
     this.activePulseAge = 0;
     this.shakeIntensity = 0;
     this.globalPowerOutageTimer = 0;
-    this.nextPowerOutageIn = levelId === 3 ? 10 : 12 + Math.random() * 8;
     this.jumpScareAlpha = 0;
-    this.nextRandomEventIn = 9 + Math.random() * 6;
     this.jumpScareTriggered = false;
     this.blockerStunTimer = 0;
+    this.director.reset(levelId, this.difficulty, this.player.x, this.player.y);
+    this.directorState = {
+      phase: 'BUILD_UP',
+      tension: 0.24,
+      progressRatio: 0,
+      monsterSpeedFactor: 1,
+      blockerSpeedFactor: 1,
+      monsterSenseFactor: 1,
+      fogIntensityBias: 1,
+      stormIntensityBias: 1,
+      shadowSpawnFactor: 1,
+      nudgeMonsterNearPlayer: false,
+      antiCampWarning: false,
+      eventToTrigger: null,
+      outageDuration: 2.6,
+    };
 
     this.statusBanner =
       levelId === 1
@@ -572,6 +607,7 @@ export class WhisperHallEngine {
     this.statusBannerTimer = 4.5;
 
     // Power surge attracts the Hospital Shadow Monster to investigate!
+    this.director.notifyProgressMilestone(this.computeProgressRatio(), this.difficulty);
     this.notifyMonsterNoise(
       this.level.powerPanel.x,
       this.level.powerPanel.y - 45,
@@ -643,7 +679,7 @@ export class WhisperHallEngine {
     } else if (stationId === 'l2-terminal-east') {
       if (extra?.terminalAction === 'SURGE_LIGHTS') {
         this.globalPowerOutageTimer = 0;
-        this.nextPowerOutageIn = 22;
+        this.director.notifyLightsStabilized(22);
       }
       this.statusBanner =
         'East Terminal: Route verified & corridor lights stabilized for 20s!';
@@ -686,6 +722,7 @@ export class WhisperHallEngine {
       230,
       'sound'
     );
+    this.director.notifyProgressMilestone(this.computeProgressRatio(), this.difficulty);
     this.emitHudSnapshot();
   }
 
@@ -1310,28 +1347,9 @@ export class WhisperHallEngine {
       this.playerNoiseLevel = Math.max(0, this.playerNoiseLevel - dt * 0.95);
     }
 
-    // Power outage surges in Level 2 & Level 3
-    if (!this.level.singleScreen) {
-      if (this.globalPowerOutageTimer > 0) {
-        this.globalPowerOutageTimer -= dt;
-      } else {
-        this.nextPowerOutageIn -= dt;
-        if (this.nextPowerOutageIn <= 0) {
-          this.globalPowerOutageTimer = this.level.id === 3 ? 3.2 : 2.1 + Math.random() * 1.4;
-          this.nextPowerOutageIn = this.level.id === 3 ? 16 + Math.random() * 8 : 14 + Math.random() * 10;
-          this.audio.playLightFlicker();
-          if (Math.random() < 0.55) {
-            this.audio.playSuddenHorrorEvent(
-              'vent_bang',
-              Math.random() * 1.4 - 0.7
-            );
-          }
-          if (this.level.id === 3) {
-            this.statusBanner = 'Hospital lights suddenly failed!';
-            this.statusBannerTimer = 2.4;
-          }
-        }
-      }
+    // Power outage surge decay in Level 2 & Level 3 (triggered & paced by HorrorDirector)
+    if (this.globalPowerOutageTimer > 0) {
+      this.globalPowerOutageTimer = Math.max(0, this.globalPowerOutageTimer - dt);
     }
 
     // Temporary recovery buffs (Painkiller HoT regen & Adrenaline surge)
@@ -1382,7 +1400,7 @@ export class WhisperHallEngine {
     this.updateDecoyPickups();
     this.updateThrownDecoys(dt);
     this.updateSwingingDoors(dt);
-    this.updateHospitalEvents(dt);
+    this.updateDirector(dt);
     if (this.blockerStunTimer > 0) {
       this.blockerStunTimer = Math.max(0, this.blockerStunTimer - dt);
     }
@@ -1757,6 +1775,7 @@ export class WhisperHallEngine {
     if (count === 2 && !this.jumpScareTriggered) {
       this.triggerJumpScare('Something shrieked in the corridor!');
     }
+    this.director.notifyProgressMilestone(this.computeProgressRatio(), this.difficulty);
     this.emitHudSnapshot();
   }
 
@@ -1984,45 +2003,198 @@ export class WhisperHallEngine {
     }
   }
 
-  private updateHospitalEvents(dt: number): void {
-    if (this.level.id !== 3) return;
-    this.nextRandomEventIn -= dt;
-    if (this.nextRandomEventIn <= 0) {
-      this.nextRandomEventIn = 10 + Math.random() * 8;
-      const roll = Math.random();
-      if (roll < 0.28) {
-        // Creepy patient room flatline beep draws nearby monster attention
-        this.audio.playHospitalFlatline();
-        this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
-        this.statusBannerTimer = 2.5;
-        this.emitAcousticEvent(this.player.x, this.player.y, 350, 'sound');
-      } else if (roll < 0.54) {
-        // Random spooky door opening automatically nearby
-        const swinging = this.level.doors.filter((d) => d.isSwinging);
+  private computeProgressRatio(): number {
+    const stations = this.level.puzzleStations ?? [];
+    const solvedStations = stations.filter((s) => s.solved).length;
+    const stationRatio = stations.length > 0 ? solvedStations / stations.length : 0;
+
+    if (this.level.id === 3) {
+      const cards = this.level.accessCards ?? [];
+      const cardRatio =
+        cards.length > 0 ? cards.filter((c) => c.collected).length / cards.length : 0;
+      const powerRatio = this.level.powerPanel?.solved ? 1 : 0;
+      return Math.min(1, cardRatio * 0.55 + powerRatio * 0.25 + stationRatio * 0.2);
+    }
+
+    const waypoints = this.level.whisperWaypoints;
+    const wpRatio =
+      waypoints.length > 1 ? this.currentWaypointIndex / (waypoints.length - 1) : 0;
+    return Math.min(1, wpRatio * 0.72 + stationRatio * 0.28);
+  }
+
+  private getNearestEnemyDistance(): number {
+    let best = Infinity;
+    if (this.monster.active) {
+      best = Math.min(best, Math.hypot(this.monster.x - this.player.x, this.monster.y - this.player.y));
+    }
+    if (this.blockerStunTimer <= 0) {
+      for (const mb of this.level.movingBlockers) {
+        best = Math.min(best, Math.hypot(mb.x - this.player.x, mb.y - this.player.y));
+      }
+    }
+    return best;
+  }
+
+  private updateDirector(dt: number): void {
+    const playerSpeed = Math.hypot(this.player.vx, this.player.vy);
+    const timePressureRatio =
+      this.timeRemaining !== null && this.level.timeLimitSeconds
+        ? Math.max(0, 1 - this.timeRemaining / this.level.timeLimitSeconds)
+        : 0;
+
+    this.directorState = this.director.update({
+      dt,
+      levelId: this.level.id,
+      elapsedTime: this.elapsedTime,
+      difficulty: this.difficulty,
+      playerX: this.player.x,
+      playerY: this.player.y,
+      playerSpeed,
+      isSprinting: this.player.isSprinting,
+      isExhausted: this.player.isExhausted,
+      isHiding: this.player.isHiding,
+      health: this.player.health,
+      maxHealth: this.player.maxHealth,
+      battery: this.player.flashlightBattery,
+      flashlightOn: this.player.flashlightOn,
+      progressRatio: this.computeProgressRatio(),
+      nearestEnemyDist: this.getNearestEnemyDistance(),
+      monsterState: this.monster.active ? this.monster.state : null,
+      hasPowerOutage: this.globalPowerOutageTimer > 0,
+      hasSwingingDoors: this.level.doors.some((d) => d.isSwinging),
+      hasDormantShadows: this.level.shadows.some((s) => !s.active),
+      timePressureRatio,
+    });
+
+    // Fair patrol nudge when player camps too long or monster wanders very far away
+    if (
+      this.directorState.nudgeMonsterNearPlayer &&
+      this.monster.active &&
+      this.monster.state === 'PATROL' &&
+      this.level.hospitalMonster
+    ) {
+      const candidates = this.level.hospitalMonster.patrolWaypoints
+        .map((wp) => ({
+          wp,
+          d: Math.hypot(wp.x - this.player.x, wp.y - this.player.y),
+        }))
+        .filter((item) => item.d >= 350 && item.d <= 660)
+        .sort((a, b) => a.d - b.d);
+
+      if (candidates.length > 0) {
+        const pick = candidates[Math.floor(Math.random() * Math.min(2, candidates.length))];
+        this.monster.state = 'INVESTIGATE';
+        this.monster.targetPos = { ...pick.wp };
+        this.monster.patrolPauseTimer = 0;
+        this.monster.investigateReason = 'search';
+      }
+    }
+
+    if (this.directorState.antiCampWarning && !this.statusBanner) {
+      this.statusBanner = 'A cold draft settles nearby — stay on the move.';
+      this.statusBannerTimer = 2.4;
+    }
+
+    if (this.directorState.eventToTrigger) {
+      this.executeDirectorEvent(this.directorState.eventToTrigger);
+    }
+  }
+
+  private executeDirectorEvent(kind: DirectorEventKind): void {
+    const pan = Math.random() * 1.6 - 0.8;
+
+    switch (kind) {
+      case 'power_surge': {
+        this.globalPowerOutageTimer = this.directorState.outageDuration;
+        this.audio.playLightFlicker();
+        this.audio.playSuddenHorrorEvent('vent_bang', pan);
+        if (this.level.id === 3) {
+          this.statusBanner = 'Hospital lights suddenly failed!';
+          this.statusBannerTimer = 2.4;
+        }
+        break;
+      }
+
+      case 'door_slam': {
+        const swinging = this.level.doors.filter((d) => {
+          if (!d.isSwinging) return false;
+          const cx = d.x + d.w / 2;
+          const cy = d.y + d.h / 2;
+          const dist = Math.hypot(cx - this.player.x, cy - this.player.y);
+          return dist >= 130 && dist <= 560;
+        });
         if (swinging.length > 0) {
           const pick = swinging[Math.floor(Math.random() * swinging.length)];
           pick.swingOpen = !pick.swingOpen;
           const cx = pick.x + pick.w / 2;
           const cy = pick.y + pick.h / 2;
-          const pan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 420));
-          this.audio.playDoorCreak(false, pan);
+          const doorPan = Math.max(-0.95, Math.min(0.95, (cx - this.player.x) / 420));
+          this.audio.playDoorCreak(false, doorPan);
           this.emitAcousticEvent(cx, cy, 340, 'door');
-        }
-      } else if (roll < 0.75) {
-        // Distant unseen footsteps or clinical hospital environmental sound
-        const pan = Math.random() * 1.6 - 0.8;
-        if (Math.random() < 0.5) {
-          this.audio.playDistantFootsteps(pan, 0.72);
         } else {
-          this.audio.playHospitalEnvironmentSound(pan);
+          this.audio.playDistantFootsteps(pan, 0.7);
         }
-      } else if (!this.jumpScareTriggered && this.elapsedTime > 18) {
+        break;
+      }
+
+      case 'hospital_flatline': {
+        this.audio.playHospitalFlatline();
+        this.statusBanner = 'A heart monitor flatlined inside an empty ward...';
+        this.statusBannerTimer = 2.5;
+        this.emitAcousticEvent(this.player.x, this.player.y, 260, 'sound');
+        break;
+      }
+
+      case 'distant_footsteps': {
+        this.audio.playDistantFootsteps(pan, 0.74);
+        break;
+      }
+
+      case 'hospital_machinery': {
+        this.audio.playHospitalEnvironmentSound(pan);
+        break;
+      }
+
+      case 'whisper_echo': {
+        this.audio.playSuddenHorrorEvent(undefined, pan);
+        break;
+      }
+
+      case 'shadow_manifest': {
+        let bestShadow = null;
+        let bestDist = Infinity;
+        for (const s of this.level.shadows) {
+          if (s.active) continue;
+          const d = Math.hypot(s.x - this.player.x, s.y - this.player.y);
+          if (d >= 150 && d <= 480 && d < bestDist) {
+            bestDist = d;
+            bestShadow = s;
+          }
+        }
+        if (bestShadow) {
+          bestShadow.active = true;
+          bestShadow.alpha = 0.1;
+          bestShadow.cooldown = 0;
+          this.audio.playSuspenseStinger(false);
+        } else {
+          this.audio.playDistantFootsteps(pan, 0.65);
+        }
+        break;
+      }
+
+      case 'lightning_crack': {
+        this.lightningFlash = 1.0;
+        this.secondaryBoltTimer = 0.09 + Math.random() * 0.08;
+        this.pendingThunderDelay = 0.14 + Math.random() * 0.25;
+        this.pendingThunderPan = pan;
+        this.pendingThunderStrength = Math.min(1, 0.72 + this.directorState.tension * 0.28);
+        this.lightningCooldown = 10 + Math.random() * 6;
+        break;
+      }
+
+      case 'apparition_flash': {
         this.triggerJumpScare('A shadow lunged across your vision!');
-      } else {
-        this.audio.playSuddenHorrorEvent(
-          undefined,
-          Math.random() * 1.6 - 0.8
-        );
+        break;
       }
     }
   }
@@ -2495,7 +2667,7 @@ export class WhisperHallEngine {
       const baseDetect = this.player.flashlightOn
         ? this.getFlashlightProfile().detectRange
         : 145;
-      const detectDist = baseDetect * diff.senseMult;
+      const detectDist = baseDetect * diff.senseMult * this.directorState.monsterSenseFactor;
 
       if (distP <= detectDist || beamHitOnMonster > 0.14) {
         if (m.state !== 'CHASE') {
@@ -2518,7 +2690,9 @@ export class WhisperHallEngine {
       if (beamSpot) {
         const beamProfile = this.getFlashlightProfile();
         const beamSpotSense =
-          (beamProfile.range * 0.78 + 75) * diff.senseMult;
+          (beamProfile.range * 0.78 + 75) *
+          diff.senseMult *
+          this.directorState.monsterSenseFactor;
         const distBeamToMonster = Math.hypot(beamSpot.x - m.x, beamSpot.y - m.y);
         if (
           distBeamToMonster <= beamSpotSense &&
@@ -2537,12 +2711,12 @@ export class WhisperHallEngine {
     }
 
     // 3. State machine movement & target resolution
-    let speed = cfg.baseSpeed * diff.speedMult;
+    let speed = cfg.baseSpeed * diff.speedMult * this.directorState.monsterSpeedFactor;
     let shouldMove = true;
     let targetHeadOffset = 0;
 
     if (m.state === 'CHASE') {
-      speed = cfg.chaseSpeed * diff.chaseMult;
+      speed = cfg.chaseSpeed * diff.chaseMult * this.directorState.monsterSpeedFactor;
       if (!hasLOS) {
         const distToTarget = Math.hypot(m.targetPos.x - m.x, m.targetPos.y - m.y);
         if (distToTarget < 28) {
@@ -2737,7 +2911,7 @@ export class WhisperHallEngine {
       }
       if (ai.alertCooldown > 0) ai.alertCooldown -= dt;
 
-      const effSpeed = mb.speed * diff.blockerMult;
+      const effSpeed = mb.speed * diff.blockerMult * this.directorState.blockerSpeedFactor;
 
       if (ai.state === 'INVESTIGATE') {
         const dx = ai.targetPos.x - mb.x;
@@ -2876,6 +3050,7 @@ export class WhisperHallEngine {
     this.statusBanner = bannerText;
     this.statusBannerTimer = 2.8;
     this.audio.playDamageHit();
+    this.director.notifyPlayerDamaged(this.difficulty);
 
     if (this.player.health <= 0) {
       this.running = false;
@@ -2900,7 +3075,7 @@ export class WhisperHallEngine {
   private updateShadows(dt: number): void {
     for (const s of this.level.shadows) {
       if (!s.active) {
-        s.cooldown -= dt;
+        s.cooldown -= dt * this.directorState.shadowSpawnFactor;
         if (s.cooldown <= 0) {
           const dist = Math.hypot(s.x - this.player.x, s.y - this.player.y);
           if (dist > 140 && dist < 520) {
@@ -2999,6 +3174,7 @@ export class WhisperHallEngine {
           this.currentWaypointIndex += 1;
           this.trueWhispersFollowed += 1;
           this.whisperTimer = 0.15;
+          this.director.notifyProgressMilestone(this.computeProgressRatio(), this.difficulty);
         }
       }
 
@@ -3105,10 +3281,18 @@ export class WhisperHallEngine {
     const stormWave = Math.sin(this.elapsedTime * 0.16) * 0.5 + 0.5;
     const squall = Math.sin(this.elapsedTime * 0.07 + 1.4) * 0.5 + 0.5;
     const baseStorm = this.level.id === 3 ? 0.72 : 0.6;
-    this.stormIntensity = Math.min(1, baseStorm + stormWave * 0.22 + squall * 0.14);
+    this.stormIntensity = Math.max(
+      0.42,
+      Math.min(
+        1,
+        (baseStorm + stormWave * 0.22 + squall * 0.14) *
+          this.directorState.stormIntensityBias
+      )
+    );
 
     const fogWave = Math.sin(this.elapsedTime * 0.21 + 0.9) * 0.5 + 0.5;
-    this.fogDensityMultiplier = 0.68 + fogWave * 0.56 + squall * 0.26;
+    this.fogDensityMultiplier =
+      (0.68 + fogWave * 0.56 + squall * 0.26) * this.directorState.fogIntensityBias;
     this.currentEnvTint = Math.sin(this.elapsedTime * 0.35) * 0.5 + 0.5;
 
     // 2. Lightning strikes + synchronized delayed thunder
