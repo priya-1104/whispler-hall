@@ -1,16 +1,20 @@
 import { HorrorAudioEngine } from './audio';
 import { createLevel } from './levels';
 import type {
+  AccessCardItem,
   BatteryPickup,
   CorridorDoor,
   DifficultyMode,
   FlashlightBrightness,
   HidingSpot,
   HudSnapshot,
+  KeyItem,
   LevelConfig,
   LevelResult,
   MonsterAlertState,
   Obstacle,
+  PuzzleModalContext,
+  PuzzleStation,
   Vec2,
   WhisperDirection,
 } from './types';
@@ -71,7 +75,7 @@ export interface EngineCallbacks {
   onHudUpdate: (hud: HudSnapshot) => void;
   onVictory: (result: LevelResult) => void;
   onGameOver: (result: LevelResult) => void;
-  onOpenPuzzle?: () => void;
+  onOpenPuzzle?: (station: PuzzleStation, context: PuzzleModalContext) => void;
 }
 
 export class WhisperHallEngine {
@@ -169,6 +173,7 @@ export class WhisperHallEngine {
   private jumpScareAlpha = 0;
   private nextRandomEventIn = 11;
   private jumpScareTriggered = false;
+  private blockerStunTimer = 0;
   private activeWhisperTarget: Vec2 = { x: 0, y: 0 };
 
   // Atmosphere particles
@@ -275,6 +280,7 @@ export class WhisperHallEngine {
     this.jumpScareAlpha = 0;
     this.nextRandomEventIn = 9 + Math.random() * 6;
     this.jumpScareTriggered = false;
+    this.blockerStunTimer = 0;
 
     this.statusBanner =
       levelId === 1
@@ -400,14 +406,12 @@ export class WhisperHallEngine {
 
     const cards = this.level.accessCards ?? [];
     const collectedCount = cards.filter((c) => c.collected).length;
-    const exitDoor = this.level.doors.find((d) => d.isTrueExit);
 
-    if (collectedCount >= cards.length && exitDoor) {
-      exitDoor.isLocked = false;
+    if (collectedCount >= cards.length) {
       this.statusBanner =
-        'Emergency Power Restored! The Hospital Exit is now UNLOCKED!';
+        '220V Emergency Power Restored! Use the 3 Access Cards at the East Exit Console.';
     } else {
-      this.statusBanner = `Emergency Power Restored! Collect ${
+      this.statusBanner = `220V Emergency Power Restored! Collect ${
         cards.length - collectedCount
       } remaining access card(s).`;
     }
@@ -418,6 +422,114 @@ export class WhisperHallEngine {
       this.level.powerPanel.x,
       this.level.powerPanel.y - 45,
       1200,
+      'sound'
+    );
+    this.emitHudSnapshot();
+  }
+
+  private buildPuzzleContext(): PuzzleModalContext {
+    return {
+      collectedCards: (this.level.accessCards ?? []).map((c) => ({ ...c })),
+      hasMasterKey: Boolean(this.level.keyItems?.some((k) => k.collected)),
+      powerRestored: Boolean(this.level.powerPanel?.solved),
+    };
+  }
+
+  private addBatteryCharge(amount: number): void {
+    this.player.flashlightBattery = Math.min(
+      100,
+      this.player.flashlightBattery + amount
+    );
+    if (this.player.flashlightBattery > 25) this.lowBatteryWarned25 = false;
+    if (this.player.flashlightBattery > 10) this.lowBatteryWarned10 = false;
+    if (!this.player.flashlightOn && !this.player.isHiding && this.player.flashlightBattery > 0.2) {
+      this.player.flashlightOn = true;
+    }
+  }
+
+  public completePuzzleStation(
+    stationId: string,
+    extra?: { terminalAction?: string }
+  ): void {
+    if (stationId === 'l3-breaker-panel') {
+      this.completePowerPuzzle();
+      return;
+    }
+
+    const station = this.level.puzzleStations?.find((s) => s.id === stationId);
+    if (!station || station.solved) return;
+
+    station.solved = true;
+    this.audio.playPuzzleSolved();
+
+    if (station.grantsCardId) {
+      const granted = this.level.accessCards?.find(
+        (c) => c.id === station.grantsCardId
+      );
+      if (granted && !granted.collected) {
+        this.collectAccessCard(granted);
+      }
+    }
+
+    if (stationId === 'l1-combo-case') {
+      this.addBatteryCharge(45);
+      this.statusBanner = 'Supply Case Unlocked: +45% Flashlight Battery!';
+      this.statusBannerTimer = 3.5;
+    } else if (stationId === 'l1-keypad-box') {
+      this.player.health = Math.min(this.player.maxHealth, this.player.health + 30);
+      this.addBatteryCharge(40);
+      this.statusBanner = 'Med-Cabinet Opened: +30 Health & +40% Battery!';
+      this.statusBannerTimer = 3.6;
+    } else if (stationId === 'l2-keypad-override') {
+      this.blockerStunTimer = 14;
+      this.addBatteryCharge(45);
+      this.statusBanner =
+        'Override Accepted: Corridor Stalkers stunned for 14s · +45% Battery!';
+      this.statusBannerTimer = 4.2;
+    } else if (stationId === 'l2-terminal-east') {
+      if (extra?.terminalAction === 'SURGE_LIGHTS') {
+        this.globalPowerOutageTimer = 0;
+        this.nextPowerOutageIn = 22;
+      }
+      this.statusBanner =
+        'East Terminal: Route verified & corridor lights stabilized for 20s!';
+      this.statusBannerTimer = 3.8;
+    } else if (stationId === 'l3-reception-terminal') {
+      if (extra?.terminalAction === 'MEDKIT') {
+        this.player.health = Math.min(this.player.maxHealth, this.player.health + 30);
+      }
+      this.statusBanner = 'Nurse Terminal: +30 Emergency Health dispensed!';
+      this.statusBannerTimer = 3.5;
+    } else if (stationId === 'l3-icu-keybox') {
+      this.player.health = Math.min(this.player.maxHealth, this.player.health + 50);
+      this.addBatteryCharge(60);
+      this.statusBanner = 'ICU Supply Chest Unlocked: +50 Health & +60% Battery!';
+      this.statusBannerTimer = 3.8;
+    } else if (stationId === 'l3-emergency-exit') {
+      const exitDoor = this.level.doors.find((d) => d.isTrueExit);
+      if (exitDoor) {
+        exitDoor.isLocked = false;
+      }
+      this.running = false;
+      this.audio.playVictoryChime();
+      this.audio.stopAmbience();
+      const cards = this.level.accessCards ?? [];
+      this.callbacks.onVictory({
+        levelId: this.level.id,
+        levelName: this.level.name,
+        elapsedTime: this.elapsedTime,
+        healthRemaining: Math.round(this.player.health),
+        difficulty: this.difficulty,
+        cardsCollected: cards.filter((c) => c.collected).length,
+        totalCards: cards.length,
+      });
+      return;
+    }
+
+    this.notifyMonsterNoise(
+      station.x + station.w / 2,
+      station.y + station.h / 2,
+      230,
       'sound'
     );
     this.emitHudSnapshot();
@@ -488,10 +600,16 @@ export class WhisperHallEngine {
       return;
     }
 
-    // 2. Collect nearby access card or battery pack (if pressed E)
+    // 2. Collect nearby unlocked access card, key item, or battery pack
     const nearbyCard = this.getNearbyAccessCard();
     if (nearbyCard) {
       this.collectAccessCard(nearbyCard);
+      return;
+    }
+
+    const nearbyKey = this.getNearbyKeyItem();
+    if (nearbyKey) {
+      this.collectKeyItem(nearbyKey);
       return;
     }
 
@@ -501,14 +619,44 @@ export class WhisperHallEngine {
       return;
     }
 
-    // 3. Interact with Emergency Breaker Box
+    // 3. Interact with Emergency Breaker Circuit
     const panel = this.getNearbyPowerPanel();
     if (panel && !panel.solved) {
       this.audio.playSwitchClick();
       this.notifyMonsterNoise(this.player.x, this.player.y, 210, 'sound');
       this.clearInputs();
       this.setPaused(true);
-      this.callbacks.onOpenPuzzle?.();
+      this.callbacks.onOpenPuzzle?.(
+        {
+          id: panel.id,
+          type: 'circuit',
+          x: panel.x,
+          y: panel.y,
+          w: panel.w,
+          h: panel.h,
+          label: panel.label,
+          subtitle: 'St. Jude 220V Power Routing',
+          code: '220',
+          hints: [
+            'Connect Top-Left (240V IN) to Bottom-Right (EXIT) by rotating conduit tiles.',
+            'Route through the -20V regulator at row 2, col 3 to hit exact 220V (or press Highlight Next Tile).',
+          ],
+          rewardText: '220V Emergency Power Restored!',
+          solved: panel.solved,
+        },
+        this.buildPuzzleContext()
+      );
+      return;
+    }
+
+    // 3b. Interact with interactive Puzzle Stations (keypads, locks, terminals, card readers)
+    const nearbyPuzzle = this.getNearbyPuzzleStation();
+    if (nearbyPuzzle && !nearbyPuzzle.solved) {
+      this.audio.playPuzzleKeyBeep(false);
+      this.notifyMonsterNoise(this.player.x, this.player.y, 180, 'sound');
+      this.clearInputs();
+      this.setPaused(true);
+      this.callbacks.onOpenPuzzle?.(nearbyPuzzle, this.buildPuzzleContext());
       return;
     }
 
@@ -578,8 +726,18 @@ export class WhisperHallEngine {
     );
 
     if (door.isTrueExit) {
-      // Check Level 3 requirements (3 Access Cards + Emergency Power)
+      // Check Level 3 requirements (3 Access Cards + Emergency Power + Card Console)
       if (this.level.id === 3) {
+        const exitConsole = this.level.puzzleStations?.find(
+          (s) => s.id === 'l3-emergency-exit'
+        );
+        if (exitConsole && !exitConsole.solved) {
+          this.audio.playPuzzleKeyBeep(false);
+          this.clearInputs();
+          this.setPaused(true);
+          this.callbacks.onOpenPuzzle?.(exitConsole, this.buildPuzzleContext());
+          return;
+        }
         const cards = this.level.accessCards ?? [];
         const collected = cards.filter((c) => c.collected).length;
         const powerOk = Boolean(this.level.powerPanel?.solved);
@@ -901,9 +1059,13 @@ export class WhisperHallEngine {
     this.updateFlashlightBattery(dt);
     this.updatePlayer(dt);
     this.updateAccessCards();
+    this.updateKeyItems();
     this.updateBatteryPickups();
     this.updateSwingingDoors(dt);
     this.updateHospitalEvents(dt);
+    if (this.blockerStunTimer > 0) {
+      this.blockerStunTimer = Math.max(0, this.blockerStunTimer - dt);
+    }
     this.updateMovingBlockers(dt);
     this.updateHospitalMonster(dt);
     this.updateShadows(dt);
@@ -1159,10 +1321,18 @@ export class WhisperHallEngine {
     }
   }
 
+  private isAccessCardLocked(card: AccessCardItem): boolean {
+    if (!card.lockedByPuzzleId) return false;
+    const station = this.level.puzzleStations?.find(
+      (s) => s.id === card.lockedByPuzzleId
+    );
+    return Boolean(station && !station.solved);
+  }
+
   private updateAccessCards(): void {
     if (!this.level.accessCards || this.player.isHiding) return;
     for (const card of this.level.accessCards) {
-      if (card.collected) continue;
+      if (card.collected || this.isAccessCardLocked(card)) continue;
       const dist = Math.hypot(this.player.x - card.x, this.player.y - card.y);
       if (dist < 34) {
         this.collectAccessCard(card);
@@ -1170,7 +1340,7 @@ export class WhisperHallEngine {
     }
   }
 
-  private collectAccessCard(card: NonNullable<LevelConfig['accessCards']>[number]): void {
+  private collectAccessCard(card: AccessCardItem): void {
     if (card.collected) return;
     card.collected = true;
     this.audio.playCardPickup();
@@ -1178,13 +1348,11 @@ export class WhisperHallEngine {
     const cards = this.level.accessCards ?? [];
     const count = cards.filter((c) => c.collected).length;
     const powerSolved = Boolean(this.level.powerPanel?.solved);
-    const exitDoor = this.level.doors.find((d) => d.isTrueExit);
 
-    if (count >= cards.length && powerSolved && exitDoor) {
-      exitDoor.isLocked = false;
-      this.statusBanner = `${card.label} collected (${count}/${cards.length})! Emergency Exit UNLOCKED!`;
+    if (count >= cards.length && powerSolved) {
+      this.statusBanner = `${card.label} collected (${count}/${cards.length})! Head to the East Exit Card Console.`;
     } else if (count >= cards.length) {
-      this.statusBanner = `All 3 Access Cards found! Now restore Emergency Breaker Power.`;
+      this.statusBanner = `All 3 Access Cards found! Now restore 220V Generator Power in the South-East.`;
     } else {
       this.statusBanner = `Collected ${card.label} (${count}/${cards.length})`;
     }
@@ -1194,6 +1362,25 @@ export class WhisperHallEngine {
     if (count === 2 && !this.jumpScareTriggered) {
       this.triggerJumpScare('Something shrieked in the corridor!');
     }
+    this.emitHudSnapshot();
+  }
+
+  private updateKeyItems(): void {
+    if (!this.level.keyItems || this.player.isHiding) return;
+    for (const key of this.level.keyItems) {
+      if (key.collected) continue;
+      if (Math.hypot(this.player.x - key.x, this.player.y - key.y) < 32) {
+        this.collectKeyItem(key);
+      }
+    }
+  }
+
+  private collectKeyItem(key: KeyItem): void {
+    if (key.collected) return;
+    key.collected = true;
+    this.audio.playKeyPickup();
+    this.statusBanner = `Collected ${key.label}! Unlocks the ICU Supply Chest.`;
+    this.statusBannerTimer = 3.6;
     this.emitHudSnapshot();
   }
 
@@ -1770,6 +1957,13 @@ export class WhisperHallEngine {
     let nearestDist = Infinity;
     let nearestPan = 0;
 
+    if (this.blockerStunTimer > 0) {
+      if (!this.monster.active) {
+        this.audio.setEnemyProximity(0, 0, false);
+      }
+      return;
+    }
+
     for (const mb of this.level.movingBlockers) {
       if (mb.waypoints.length < 2) continue;
 
@@ -2156,12 +2350,40 @@ export class WhisperHallEngine {
   private getNearbyAccessCard() {
     if (!this.level.accessCards) return null;
     for (const c of this.level.accessCards) {
-      if (c.collected) continue;
+      if (c.collected || this.isAccessCardLocked(c)) continue;
       if (Math.hypot(this.player.x - c.x, this.player.y - c.y) < 58) {
         return c;
       }
     }
     return null;
+  }
+
+  private getNearbyKeyItem(): KeyItem | null {
+    if (!this.level.keyItems) return null;
+    for (const k of this.level.keyItems) {
+      if (k.collected) continue;
+      if (Math.hypot(this.player.x - k.x, this.player.y - k.y) < 56) {
+        return k;
+      }
+    }
+    return null;
+  }
+
+  private getNearbyPuzzleStation(): PuzzleStation | null {
+    if (!this.level.puzzleStations) return null;
+    let best: PuzzleStation | null = null;
+    let bestDist = Infinity;
+    for (const st of this.level.puzzleStations) {
+      if (st.solved) continue;
+      const cx = st.x + st.w / 2;
+      const cy = st.y + st.h / 2;
+      const d = Math.hypot(this.player.x - cx, this.player.y - cy);
+      if (d < 64 && d < bestDist) {
+        bestDist = d;
+        best = st;
+      }
+    }
+    return best;
   }
 
   private getNearbyBatteryPickup(): BatteryPickup | null {
@@ -2209,23 +2431,30 @@ export class WhisperHallEngine {
     const tutorial = this.getActiveTutorialPrompt();
     const cards = this.level.accessCards ?? [];
     const collectedCards = cards.filter((c) => c.collected).length;
+    const hasMasterKey = Boolean(this.level.keyItems?.some((k) => k.collected));
 
     let interactPrompt: string | null = null;
     if (this.player.isHiding && this.player.hidingSpot) {
       interactPrompt = `Press E to exit ${this.player.hidingSpot.label}`;
     } else {
       const card = this.getNearbyAccessCard();
+      const key = this.getNearbyKeyItem();
       const battery = this.getNearbyBatteryPickup();
       const panel = this.getNearbyPowerPanel();
+      const puzzle = this.getNearbyPuzzleStation();
       const spot = this.getNearbyHidingSpot();
       const door = this.getNearbyDoor();
 
       if (card) {
         interactPrompt = `Press E to take ${card.label}`;
+      } else if (key) {
+        interactPrompt = `Press E to take ${key.label}`;
       } else if (battery) {
         interactPrompt = `Press E to take ${battery.label}`;
       } else if (panel && !panel.solved) {
         interactPrompt = `Press E to open ${panel.label}`;
+      } else if (puzzle && !puzzle.solved) {
+        interactPrompt = `Press E to use ${puzzle.label}`;
       } else if (spot) {
         interactPrompt = `Press E to hide in ${spot.label}`;
       } else if (door) {
@@ -2253,6 +2482,7 @@ export class WhisperHallEngine {
       damageFlash: this.player.damageFlash,
       cardsCollected: collectedCards,
       totalCards: cards.length,
+      hasMasterKey,
       powerRestored: Boolean(this.level.powerPanel?.solved),
       isHiding: this.player.isHiding,
       flashlightOn: this.player.flashlightOn,
@@ -2295,7 +2525,9 @@ export class WhisperHallEngine {
     this.renderObstacleShadows(ctx);
     this.renderHidingSpots(ctx);
     this.renderPowerPanel(ctx);
+    this.renderPuzzleStations(ctx);
     this.renderAccessCards(ctx);
+    this.renderKeyItems(ctx);
     this.renderBatteryPickups(ctx);
     this.renderObstacles(ctx);
     this.renderDoors(ctx);
@@ -2547,11 +2779,103 @@ export class WhisperHallEngine {
     ctx.restore();
   }
 
+  private renderPuzzleStations(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.puzzleStations) return;
+    const pulse = 0.6 + 0.4 * Math.sin(this.elapsedTime * 3.4);
+    for (const st of this.level.puzzleStations) {
+      ctx.save();
+      const solved = st.solved;
+      const cx = st.x + st.w / 2;
+      const cy = st.y + st.h / 2;
+
+      if (!solved) {
+        const aura = ctx.createRadialGradient(cx, cy, 4, cx, cy, 42);
+        const rgb =
+          st.type === 'terminal'
+            ? '52, 211, 153'
+            : st.type === 'symbols'
+              ? '168, 85, 247'
+              : st.isExitGate
+                ? '56, 189, 248'
+                : '245, 158, 11';
+        aura.addColorStop(0, `rgba(${rgb}, ${0.28 * pulse})`);
+        aura.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = aura;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 42, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (st.type === 'terminal') {
+        ctx.fillStyle = solved ? '#0d261d' : '#0b1815';
+        ctx.fillRect(st.x, st.y, st.w, st.h);
+        ctx.strokeStyle = solved ? '#34d399' : '#2dd4bf';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(st.x, st.y, st.w, st.h);
+
+        // Glowing CRT screen
+        ctx.fillStyle = solved ? '#064e3b' : '#052e2b';
+        ctx.fillRect(st.x + 6, st.y + 5, st.w - 12, st.h - 16);
+        ctx.fillStyle = '#34d399';
+        ctx.fillRect(st.x + 10, st.y + 10, st.w - 22, 2);
+        ctx.fillRect(st.x + 10, st.y + 15, st.w - 26, 2);
+      } else if (st.type === 'symbols') {
+        ctx.fillStyle = solved ? '#0d261d' : '#1b1429';
+        ctx.fillRect(st.x, st.y, st.w, st.h);
+        ctx.strokeStyle = solved ? '#34d399' : '#c084fc';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(st.x, st.y, st.w, st.h);
+        // Three glyph nodes
+        ctx.fillStyle = solved ? '#34d399' : '#e879f9';
+        for (let i = -1; i <= 1; i++) {
+          ctx.beginPath();
+          ctx.arc(cx + i * 11, cy, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (st.isExitGate) {
+        ctx.fillStyle = solved ? '#0f291e' : '#0f1c2e';
+        ctx.fillRect(st.x, st.y, st.w, st.h);
+        ctx.strokeStyle = solved ? '#34d399' : '#38bdf8';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(st.x, st.y, st.w, st.h);
+        // 3 card slot LEDs
+        const colors = ['#22d3ee', '#38bdf8', '#f59e0b'];
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = solved ? '#34d399' : colors[i];
+          ctx.fillRect(st.x + 7, st.y + 10 + i * 15, st.w - 14, 7);
+        }
+      } else if (st.type === 'keypad') {
+        ctx.fillStyle = solved ? '#0f291e' : '#111827';
+        ctx.fillRect(st.x, st.y, st.w, st.h);
+        ctx.strokeStyle = solved ? '#34d399' : '#38bdf8';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(st.x, st.y, st.w, st.h);
+        ctx.fillStyle = solved ? '#34d399' : '#7dd3fc';
+        for (let gx = 0; gx < 3; gx++) {
+          for (let gy = 0; gy < 2; gy++) {
+            ctx.fillRect(st.x + 10 + gx * 9, st.y + 10 + gy * 9, 5, 5);
+          }
+        }
+      } else {
+        // combination or brass key chest
+        ctx.fillStyle = solved ? '#0f291e' : '#241c13';
+        ctx.fillRect(st.x, st.y, st.w, st.h);
+        ctx.strokeStyle = solved ? '#34d399' : '#f59e0b';
+        ctx.lineWidth = 1.8;
+        ctx.strokeRect(st.x, st.y, st.w, st.h);
+        ctx.fillStyle = solved ? '#34d399' : '#fbbf24';
+        ctx.fillRect(cx - 10, cy - 3, 20, 6);
+      }
+
+      ctx.restore();
+    }
+  }
+
   private renderAccessCards(ctx: CanvasRenderingContext2D): void {
     if (!this.level.accessCards) return;
     const pulse = 0.6 + 0.4 * Math.sin(this.elapsedTime * 4.2);
     for (const card of this.level.accessCards) {
-      if (card.collected) continue;
+      if (card.collected || this.isAccessCardLocked(card)) continue;
       ctx.save();
       ctx.translate(card.x, card.y);
       const rgb =
@@ -2572,6 +2896,39 @@ export class WhisperHallEngine {
       ctx.fillRect(-10, -7, 20, 14);
       ctx.fillStyle = '#070b12';
       ctx.fillRect(-7, -3, 14, 3);
+      ctx.restore();
+    }
+  }
+
+  private renderKeyItems(ctx: CanvasRenderingContext2D): void {
+    if (!this.level.keyItems) return;
+    const pulse = 0.6 + 0.4 * Math.sin(this.elapsedTime * 4.5);
+    for (const key of this.level.keyItems) {
+      if (key.collected) continue;
+      ctx.save();
+      ctx.translate(key.x, key.y);
+
+      const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+      glow.addColorStop(0, `rgba(251, 191, 36, ${0.52 * pulse})`);
+      glow.addColorStop(1, 'rgba(251, 191, 36, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Brass key silhouette
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(-6, 0, 5, 0, Math.PI * 2);
+      ctx.moveTo(-1, 0);
+      ctx.lineTo(11, 0);
+      ctx.moveTo(7, 0);
+      ctx.lineTo(7, 5);
+      ctx.moveTo(11, 0);
+      ctx.lineTo(11, 5);
+      ctx.stroke();
+
       ctx.restore();
     }
   }
@@ -2970,6 +3327,7 @@ export class WhisperHallEngine {
   }
 
   private renderMovingBlockers(ctx: CanvasRenderingContext2D): void {
+    const stunned = this.blockerStunTimer > 0;
     for (const mb of this.level.movingBlockers) {
       ctx.save();
       ctx.translate(mb.x, mb.y);
@@ -2977,8 +3335,13 @@ export class WhisperHallEngine {
       const pulse = 0.65 + 0.35 * Math.sin(this.elapsedTime * 5.2 + mb.x);
 
       const aura = ctx.createRadialGradient(0, 0, 4, 0, 0, mb.radius + 22);
-      aura.addColorStop(0, `rgba(220, 38, 38, ${0.45 * pulse})`);
-      aura.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      aura.addColorStop(
+        0,
+        stunned
+          ? `rgba(56, 189, 248, ${0.42 * pulse})`
+          : `rgba(220, 38, 38, ${0.45 * pulse})`
+      );
+      aura.addColorStop(1, stunned ? 'rgba(56, 189, 248, 0)' : 'rgba(220, 38, 38, 0)');
       ctx.fillStyle = aura;
       ctx.beginPath();
       ctx.arc(0, 0, mb.radius + 22, 0, Math.PI * 2);
@@ -2989,11 +3352,15 @@ export class WhisperHallEngine {
       ctx.arc(0, 0, mb.radius, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = mb.kind === 'gate' ? '#f87171' : '#dc2626';
+      ctx.strokeStyle = stunned
+        ? '#38bdf8'
+        : mb.kind === 'gate'
+          ? '#f87171'
+          : '#dc2626';
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      ctx.fillStyle = '#fca5a5';
+      ctx.fillStyle = stunned ? '#7dd3fc' : '#fca5a5';
       ctx.beginPath();
       ctx.arc(-6, -4, 2.5, 0, Math.PI * 2);
       ctx.arc(6, -4, 2.5, 0, Math.PI * 2);

@@ -154,6 +154,12 @@ export function GameHUD({
                 {hud.levelId === 3 ? (
                   <span className="text-slate-200">
                     Cards {hud.cardsCollected}/{hud.totalCards}
+                    {hud.hasMasterKey && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span className="text-amber-300">ICU Key</span>
+                      </>
+                    )}
                     <span className="mx-1.5 text-slate-600">·</span>
                     <span className={hud.powerRestored ? 'text-emerald-400' : 'text-amber-300'}>
                       {hud.powerRestored ? 'Power On' : 'Power Off'}

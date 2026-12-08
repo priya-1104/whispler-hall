@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
-import { ElectricityPuzzleModal } from './components/ElectricityPuzzleModal';
 import { GameHUD } from './components/GameHUD';
 import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
+import { PuzzleModal, type PuzzleModalContext } from './components/PuzzleModal';
 import { DEFAULT_AUDIO_SETTINGS, HorrorAudioEngine } from './game/audio';
 import { WhisperHallEngine } from './game/engine';
 import type {
@@ -12,6 +12,7 @@ import type {
   GameScreenState,
   HudSnapshot,
   LevelResult,
+  PuzzleStation,
   Vec2,
 } from './game/types';
 
@@ -35,6 +36,7 @@ const INITIAL_HUD: HudSnapshot = {
   damageFlash: 0,
   cardsCollected: 0,
   totalCards: 0,
+  hasMasterKey: false,
   powerRestored: false,
   isHiding: false,
   flashlightOn: true,
@@ -60,6 +62,10 @@ export default function App() {
   const [showAudioSettings, setShowAudioSettings] = useState<boolean>(false);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [lastResult, setLastResult] = useState<LevelResult | null>(null);
+  const [activePuzzle, setActivePuzzle] = useState<{
+    station: PuzzleStation;
+    context: PuzzleModalContext;
+  } | null>(null);
   const [showTouchControls, setShowTouchControls] = useState<boolean>(true);
 
   // Initialize audio & canvas engine once
@@ -74,14 +80,17 @@ export default function App() {
     const engine = new WhisperHallEngine(canvas, audio, {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onVictory: (result) => {
+        setActivePuzzle(null);
         setLastResult(result);
         setScreen('VICTORY');
       },
       onGameOver: (result) => {
+        setActivePuzzle(null);
         setLastResult(result);
         setScreen('GAME_OVER');
       },
-      onOpenPuzzle: () => {
+      onOpenPuzzle: (station, context) => {
+        setActivePuzzle({ station, context });
         setScreen('PUZZLE');
       },
     });
@@ -107,6 +116,7 @@ export default function App() {
 
       audio.init();
       setSelectedLevel(levelId);
+      setActivePuzzle(null);
       setLastResult(null);
       setScreen('PLAYING');
       engine.resizeViewport(window.innerWidth, window.innerHeight);
@@ -121,6 +131,7 @@ export default function App() {
     if (!engine || !audio) return;
 
     audio.init();
+    setActivePuzzle(null);
     setLastResult(null);
     setScreen('PLAYING');
     engine.start(selectedLevel, difficulty);
@@ -147,6 +158,7 @@ export default function App() {
       engine.stop();
       engine.clearInputs();
     }
+    setActivePuzzle(null);
     setScreen('TITLE_MENU');
   }, []);
 
@@ -202,17 +214,22 @@ export default function App() {
     engineRef.current?.cycleFlashlightBrightness();
   }, []);
 
-  const handleSolvePuzzle = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    engine.completePowerPuzzle();
-    engine.setPaused(false);
-    setScreen('PLAYING');
-  }, []);
+  const handleSolvePuzzle = useCallback(
+    (stationId: string, extra?: { terminalAction?: string }) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      setActivePuzzle(null);
+      setScreen('PLAYING');
+      engine.setPaused(false);
+      engine.completePuzzleStation(stationId, extra);
+    },
+    []
+  );
 
   const handleCancelPuzzle = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
+    setActivePuzzle(null);
     engine.setPaused(false);
     setScreen('PLAYING');
   }, []);
@@ -377,12 +394,15 @@ export default function App() {
         </>
       )}
 
-      {/* Hospital Electricity Breaker Puzzle */}
-      {screen === 'PUZZLE' && (
-        <ElectricityPuzzleModal
+      {/* Unified Interactive Puzzle Modal */}
+      {screen === 'PUZZLE' && activePuzzle && (
+        <PuzzleModal
+          station={activePuzzle.station}
+          context={activePuzzle.context}
           onSolve={handleSolvePuzzle}
           onCancel={handleCancelPuzzle}
-          onSwitchSound={() => audioRef.current?.playSwitchClick()}
+          onBeep={(isError) => audioRef.current?.playPuzzleKeyBeep(isError)}
+          onSolvedAudio={() => audioRef.current?.playPuzzleSolved()}
         />
       )}
 

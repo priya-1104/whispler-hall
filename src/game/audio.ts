@@ -1422,6 +1422,74 @@ export class HorrorAudioEngine {
     });
   }
 
+  public playPuzzleKeyBeep(isError = false): void {
+    if (!this.canTrigger('puzzle_beep', 50, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.2);
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = isError ? 'sawtooth' : 'sine';
+    osc.frequency.setValueAtTime(isError ? 175 : 740, now);
+    if (isError) {
+      osc.frequency.linearRampToValueAtTime(120, now + 0.16);
+    }
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(isError ? 0.14 : 0.1, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + (isError ? 0.18 : 0.08));
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.2);
+  }
+
+  public playPuzzleSolved(): void {
+    if (!this.canTrigger('puzzle_solved', 300, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.75);
+
+    [440, 554.37, 659.25].forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.08;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.16, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.45);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.48);
+    });
+  }
+
+  public playKeyPickup(): void {
+    if (!this.canTrigger('key_pickup', 200, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.35);
+
+    [880, 1174.66].forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + i * 0.055;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    });
+  }
+
   private playDistantCorridorSound(): void {
     if (!this.settings.ambienceEnabled) return;
     if (!this.canTrigger('distant_corridor', 4200)) return;

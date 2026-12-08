@@ -109,6 +109,43 @@ export interface AccessCardItem {
   y: number;
   color: 'blue' | 'amber' | 'cyan';
   collected: boolean;
+  lockedByPuzzleId?: string;
+}
+
+export interface KeyItem {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  collected: boolean;
+}
+
+export type PuzzleType =
+  | 'circuit'
+  | 'keypad'
+  | 'symbols'
+  | 'combination'
+  | 'terminal'
+  | 'keycard';
+
+export interface PuzzleStation extends Rect {
+  id: string;
+  type: PuzzleType;
+  label: string;
+  subtitle: string;
+  code: string;
+  hints: string[];
+  rewardText: string;
+  grantsCardId?: string;
+  requiresKeyId?: string;
+  solved: boolean;
+  isExitGate?: boolean;
+}
+
+export interface PuzzleModalContext {
+  collectedCards: AccessCardItem[];
+  hasMasterKey: boolean;
+  powerRestored: boolean;
 }
 
 export interface HidingSpot extends Rect {
@@ -187,8 +224,10 @@ export interface LevelConfig {
     radius: number;
     text: string;
   }>;
-  // Level 3 Hospital extensions & flashlight pickups
+  // Level 3 Hospital extensions, puzzle stations & pickups
   accessCards?: AccessCardItem[];
+  keyItems?: KeyItem[];
+  puzzleStations?: PuzzleStation[];
   batteryPickups?: BatteryPickup[];
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
@@ -220,6 +259,7 @@ export interface HudSnapshot {
   // Level 3 & Flashlight telemetry
   cardsCollected: number;
   totalCards: number;
+  hasMasterKey: boolean;
   powerRestored: boolean;
   isHiding: boolean;
   flashlightOn: boolean;
