@@ -1,5 +1,6 @@
 import {
   Archive,
+  Award,
   CheckCircle2,
   Eye,
   FileText,
@@ -11,7 +12,12 @@ import {
   Target,
   Trophy,
 } from 'lucide-react';
-import { ENDING_CATALOG, ENDING_ORDER } from '../game/endings';
+import {
+  ACHIEVEMENT_CATALOG,
+  ENDING_CATALOG,
+  ENDING_ORDER,
+  formatDifficultyLabel,
+} from '../game/endings';
 import { LEVEL_METADATA } from '../game/levels';
 import type { EndingId, LevelResult, SavedProgression } from '../game/types';
 
@@ -20,7 +26,7 @@ interface EndingSummaryScreenProps {
   result: LevelResult;
   progression: SavedProgression;
   isNewEnding?: boolean;
-  onReplayLevel: (levelId: number) => void;
+  onReplayLevel: (levelId: number, overrideNgPlus?: boolean) => void;
   onReplayCinematic: () => void;
   onOpenArchive: () => void;
   onMainMenu: () => void;
@@ -31,12 +37,6 @@ function formatDuration(seconds: number): string {
   const mins = Math.floor(s / 60);
   const secs = s % 60;
   return `${mins}m ${String(secs).padStart(2, '0')}s`;
-}
-
-function formatDifficulty(diff?: string): string {
-  if (diff === 'STORY') return 'Cautious';
-  if (diff === 'NIGHTMARE') return 'Nightmare';
-  return 'Standard';
 }
 
 export function EndingSummaryScreen({
@@ -142,7 +142,8 @@ export function EndingSummaryScreen({
           <div>
             <div className="text-slate-400">Difficulty</div>
             <div className="mt-1 font-semibold text-slate-200">
-              {formatDifficulty(result.difficulty)}
+              {formatDifficultyLabel(result.difficulty)}
+              {result.isNewGamePlus ? ' · NG+' : ''}
             </div>
           </div>
         </div>
@@ -221,14 +222,54 @@ export function EndingSummaryScreen({
           </div>
         </div>
 
+        {/* Newly Unlocked Achievements Banner */}
+        {result.newlyUnlockedAchievements &&
+          result.newlyUnlockedAchievements.length > 0 && (
+            <div className="mt-4 border border-amber-500/45 bg-amber-950/20 px-4 py-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
+                <Award className="h-4 w-4" />
+                <span>Achievements Unlocked & Preserved</span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {result.newlyUnlockedAchievements.map((achId) => {
+                  const defAch = ACHIEVEMENT_CATALOG.find((a) => a.id === achId);
+                  return (
+                    <div
+                      key={achId}
+                      className="border border-amber-500/40 bg-[#120F07] px-2.5 py-1 text-[11px]"
+                    >
+                      <span className="font-semibold text-amber-200">
+                        {defAch?.title ?? achId}
+                      </span>
+                      {defAch?.description && (
+                        <span className="ml-1.5 text-slate-400">
+                          — {defAch.description}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
         {/* Unlocked Endings Progress Bar */}
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border border-slate-800 bg-[#0B0F17] px-4 py-3">
           <div>
             <div className="text-xs font-semibold text-slate-200">
-              Endings Unlocked: <span className="font-mono-tabular text-sky-300">{unlockedCount} / {totalEndings}</span>
+              Endings Unlocked:{' '}
+              <span className="font-mono-tabular text-sky-300">
+                {unlockedCount} / {totalEndings}
+              </span>
+              <span className="mx-2 text-slate-600">·</span>
+              Achievements:{' '}
+              <span className="font-mono-tabular text-amber-300">
+                {progression.unlockedAchievements.length} / {ACHIEVEMENT_CATALOG.length}
+              </span>
             </div>
             <div className="text-[11px] text-slate-400">
               Campaign Evidence Saved: {progression.discoveredEvidenceIds.length} / 7 dossiers
+              {progression.newGamePlusUnlocked ? ' · New Game+ Unlocked!' : ''}
             </div>
           </div>
           <button
@@ -237,7 +278,7 @@ export function EndingSummaryScreen({
             className="flex h-9 items-center gap-1.5 border border-sky-500/50 bg-sky-950/35 px-3 text-xs font-medium text-sky-200 hover:bg-sky-900/50"
           >
             <Archive className="h-3.5 w-3.5" />
-            <span>Endings Archive</span>
+            <span>Archive & Badges</span>
           </button>
         </div>
 
@@ -274,6 +315,16 @@ export function EndingSummaryScreen({
             <RotateCcw className="h-4 w-4" />
             <span>Replay Level {result.levelId}</span>
           </button>
+          {progression.newGamePlusUnlocked && !result.isNewGamePlus && (
+            <button
+              type="button"
+              onClick={() => onReplayLevel(1, true)}
+              className="flex h-11 items-center justify-center gap-2 border border-amber-400/75 bg-amber-950/35 px-5 text-sm font-semibold text-amber-200 hover:bg-amber-900/45"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>Start New Game+</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onMainMenu}

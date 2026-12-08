@@ -14,6 +14,16 @@ export type EndingId =
   | 'BAD_ENDING'
   | 'TRUE_ENDING';
 
+export type AchievementId =
+  | 'FIRST_ESCAPE'
+  | 'TRUE_SURVIVOR'
+  | 'SECRET_TUNNEL'
+  | 'COLLECTOR'
+  | 'HARDENED'
+  | 'NIGHTMARE_CLEAR'
+  | 'NG_PLUS_CLEAR'
+  | 'GHOST_RUNNER';
+
 export type WhisperDirection = 'LEFT' | 'RIGHT' | 'FORWARD' | 'BACKWARD';
 
 export interface AudioSettings {
@@ -240,7 +250,7 @@ export interface RoomLabel {
 
 export type MonsterAlertState = 'PATROL' | 'INVESTIGATE' | 'CHASE' | 'SEARCH_HIDING';
 
-export type DifficultyMode = 'STORY' | 'SURVIVAL' | 'NIGHTMARE';
+export type DifficultyMode = 'EASY' | 'NORMAL' | 'HARD' | 'NIGHTMARE';
 
 export interface HospitalMonsterConfig {
   start: Vec2;
@@ -338,6 +348,7 @@ export interface HudSnapshot {
   flashlightBrightness: FlashlightBrightness;
   monsterState: MonsterAlertState | null;
   difficulty: DifficultyMode;
+  isNewGamePlus: boolean;
   jumpScareAlpha: number;
   evidenceCollected: number;
   totalEvidence: number;
@@ -353,11 +364,13 @@ export interface LevelResult {
   elapsedTime: number;
   healthRemaining: number;
   difficulty?: DifficultyMode;
+  isNewGamePlus?: boolean;
   reason?: string;
   cardsCollected?: number;
   totalCards?: number;
   endingId?: EndingId;
   isNewEnding?: boolean;
+  newlyUnlockedAchievements?: AchievementId[];
   evidenceCollectedIds?: string[];
   evidenceTitles?: string[];
   evidenceTotal?: number;
@@ -371,6 +384,8 @@ export interface LevelResult {
 
 export interface SavedProgression {
   version: number;
+  newGamePlusUnlocked: boolean;
+  unlockedAchievements: AchievementId[];
   unlockedEndings: EndingId[];
   endingUnlockTimes: Partial<Record<EndingId, string>>;
   unlockedLevels: number[];
@@ -379,4 +394,11 @@ export interface SavedProgression {
   discoveredEvidenceIds: string[];
   discoveredClueIds: string[];
   totalRuns: number;
+}
+
+export interface PlayerPreferences {
+  difficulty: DifficultyMode;
+  newGamePlus: boolean;
+  selectedLevel: number;
+  showTouchControls: boolean;
 }

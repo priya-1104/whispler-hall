@@ -234,8 +234,9 @@ export class WhisperHallEngine {
     hurtDirAngle: 0,
   };
 
-  // Difficulty & Level 3 Hospital Monster
-  private difficulty: DifficultyMode = 'SURVIVAL';
+  // Difficulty, New Game+ & Level 3 Hospital Monster
+  private difficulty: DifficultyMode = 'NORMAL';
+  private isNewGamePlus = false;
   private monster: MonsterRuntime = {
     active: false,
     x: 0,
@@ -406,9 +407,9 @@ export class WhisperHallEngine {
     this.player.invulnTimer = 0;
     this.player.damageFlash = 0;
     this.player.flashlightOn = true;
-    this.player.flashlightBattery = 100;
+    this.player.flashlightBattery = this.isNewGamePlus ? 85 : 100;
     this.player.flashlightBrightness = 'MEDIUM';
-    this.player.decoyCount = levelId === 1 ? 1 : 2;
+    this.player.decoyCount = (levelId === 1 ? 1 : 2) + (this.isNewGamePlus ? 1 : 0);
     this.player.isHiding = false;
     this.player.hidingSpot = null;
     this.player.preHidePos = { ...this.level.playerStart };
@@ -457,7 +458,10 @@ export class WhisperHallEngine {
     }
 
     this.elapsedTime = 0;
-    this.timeRemaining = this.level.timeLimitSeconds;
+    this.timeRemaining =
+      this.level.timeLimitSeconds !== null && this.isNewGamePlus
+        ? Math.max(72, Math.round(this.level.timeLimitSeconds * 0.85))
+        : this.level.timeLimitSeconds;
     this.currentWaypointIndex = 0;
     this.trueWhispersFollowed = 0;
     this.whisperTimer = 0.5;
@@ -469,7 +473,13 @@ export class WhisperHallEngine {
     this.jumpScareTriggered = false;
     this.blockerStunTimer = 0;
     this.discoveredClueIds.clear();
-    this.director.reset(levelId, this.difficulty, this.player.x, this.player.y);
+    this.director.reset(
+      levelId,
+      this.difficulty,
+      this.player.x,
+      this.player.y,
+      this.isNewGamePlus
+    );
     this.directorState = {
       phase: 'BUILD_UP',
       tension: 0.24,
@@ -486,12 +496,15 @@ export class WhisperHallEngine {
       outageDuration: 2.6,
     };
 
-    this.statusBanner =
+    const baseBanner =
       levelId === 1
         ? 'Follow the pale-blue whispers to the Exit Door.'
         : levelId === 3
           ? 'Find 3 Access Cards, restore Generator Power, and escape. Press F to toggle light.'
           : 'Follow true blue whispers. Avoid crimson mimics & stalkers.';
+    this.statusBanner = this.isNewGamePlus
+      ? `NG+ Mode (+1 Decoy, heightened threats): ${baseBanner}`
+      : baseBanner;
     this.statusBannerTimer = 4.6;
     this.lastHintPrompt =
       this.level.whisperWaypoints[0]?.hintText ?? null;
@@ -544,9 +557,21 @@ export class WhisperHallEngine {
     this.emitHudSnapshot();
   }
 
-  public start(levelId?: number, difficulty?: DifficultyMode): void {
+  public setNewGamePlus(enabled: boolean): void {
+    this.isNewGamePlus = enabled;
+    this.emitHudSnapshot();
+  }
+
+  public start(
+    levelId?: number,
+    difficulty?: DifficultyMode,
+    newGamePlus?: boolean
+  ): void {
     if (difficulty) {
       this.difficulty = difficulty;
+    }
+    if (typeof newGamePlus === 'boolean') {
+      this.isNewGamePlus = newGamePlus;
     }
     if (typeof levelId === 'number') {
       this.resetLevel(levelId);
@@ -1588,9 +1613,10 @@ export class WhisperHallEngine {
     if (this.player.flashlightBattery <= 0) return;
 
     const profile = this.getFlashlightProfile();
+    const diff = this.getDifficultyProfile();
     this.player.flashlightBattery = Math.max(
       0,
-      this.player.flashlightBattery - profile.drainPerSec * dt
+      this.player.flashlightBattery - profile.drainPerSec * diff.batteryDrainMult * dt
     );
 
     if (this.player.flashlightBattery <= 25 && !this.lowBatteryWarned25) {
@@ -1685,11 +1711,13 @@ export class WhisperHallEngine {
     if (canSprint) {
       if (!hasAdrenaline) {
         const drainRate =
-          this.difficulty === 'STORY'
-            ? 18
-            : this.difficulty === 'NIGHTMARE'
-              ? 27
-              : 23;
+          this.difficulty === 'EASY'
+            ? 17
+            : this.difficulty === 'HARD'
+              ? 25
+              : this.difficulty === 'NIGHTMARE'
+                ? 27
+                : 22;
         this.player.stamina = Math.max(0, this.player.stamina - drainRate * dt);
         if (this.player.stamina <= 0) {
           this.player.stamina = 0;
@@ -1705,9 +1733,11 @@ export class WhisperHallEngine {
       }
     } else {
       const regenPerSec = isMovingInput
-        ? this.difficulty === 'STORY'
+        ? this.difficulty === 'EASY'
           ? 18
-          : 14
+          : this.difficulty === 'HARD' || this.difficulty === 'NIGHTMARE'
+            ? 13
+            : 15
         : 27;
       this.player.stamina = Math.min(
         this.player.maxStamina,
@@ -2063,6 +2093,7 @@ export class WhisperHallEngine {
       healthRemaining:
         escapeRoute === 'DEFEAT' ? 0 : Math.round(this.player.health),
       difficulty: this.difficulty,
+      isNewGamePlus: this.isNewGamePlus,
       reason,
       cardsCollected: cards.filter((c) => c.collected).length,
       totalCards: cards.length,
@@ -2451,44 +2482,66 @@ export class WhisperHallEngine {
     patrolPause: number;
     damage: number;
     blockerMult: number;
+    batteryDrainMult: number;
   } {
+    const ngSpeed = this.isNewGamePlus ? 1.09 : 1.0;
+    const ngSense = this.isNewGamePlus ? 1.12 : 1.0;
+    const ngBattery = this.isNewGamePlus ? 1.12 : 1.0;
+    const ngDamageBonus = this.isNewGamePlus ? 4 : 0;
+
     switch (this.difficulty) {
-      case 'STORY':
+      case 'EASY':
         return {
-          speedMult: 0.84,
-          chaseMult: 0.85,
-          senseMult: 0.78,
-          hearingMult: 0.72,
+          speedMult: 0.82 * ngSpeed,
+          chaseMult: 0.84 * ngSpeed,
+          senseMult: 0.74 * ngSense,
+          hearingMult: 0.68 * ngSense,
           searchSpots: 1,
           searchPause: 0.85,
-          patrolPause: 1.0,
-          damage: 20,
-          blockerMult: 0.85,
+          patrolPause: 1.05,
+          damage: 18 + ngDamageBonus,
+          blockerMult: 0.82 * ngSpeed,
+          batteryDrainMult: 0.68 * ngBattery,
+        };
+      case 'HARD':
+        return {
+          speedMult: 1.1 * ngSpeed,
+          chaseMult: 1.11 * ngSpeed,
+          senseMult: 1.16 * ngSense,
+          hearingMult: 1.22 * ngSense,
+          searchSpots: 2,
+          searchPause: 1.05,
+          patrolPause: 0.45,
+          damage: 34 + ngDamageBonus,
+          blockerMult: 1.1 * ngSpeed,
+          batteryDrainMult: 1.25 * ngBattery,
         };
       case 'NIGHTMARE':
         return {
-          speedMult: 1.15,
-          chaseMult: 1.17,
-          senseMult: 1.26,
-          hearingMult: 1.38,
+          speedMult: 1.18 * ngSpeed,
+          chaseMult: 1.18 * ngSpeed,
+          senseMult: 1.32 * ngSense,
+          hearingMult: 1.42 * ngSense,
           searchSpots: 3,
           searchPause: 1.15,
-          patrolPause: 0.32,
-          damage: 38,
-          blockerMult: 1.14,
+          patrolPause: 0.3,
+          damage: 40 + ngDamageBonus,
+          blockerMult: 1.16 * ngSpeed,
+          batteryDrainMult: 1.45 * ngBattery,
         };
-      case 'SURVIVAL':
+      case 'NORMAL':
       default:
         return {
-          speedMult: 1.0,
-          chaseMult: 1.0,
-          senseMult: 1.0,
-          hearingMult: 1.0,
+          speedMult: 1.0 * ngSpeed,
+          chaseMult: 1.0 * ngSpeed,
+          senseMult: 1.0 * ngSense,
+          hearingMult: 1.0 * ngSense,
           searchSpots: 2,
           searchPause: 1.0,
           patrolPause: 0.65,
-          damage: 30,
-          blockerMult: 1.0,
+          damage: 28 + ngDamageBonus,
+          blockerMult: 1.0 * ngSpeed,
+          batteryDrainMult: 1.0 * ngBattery,
         };
     }
   }
@@ -4055,6 +4108,7 @@ export class WhisperHallEngine {
       flashlightBrightness: this.player.flashlightBrightness,
       monsterState: this.monster.active ? this.monster.state : null,
       difficulty: this.difficulty,
+      isNewGamePlus: this.isNewGamePlus,
       jumpScareAlpha: this.jumpScareAlpha,
       evidenceCollected,
       totalEvidence: evItems.length,

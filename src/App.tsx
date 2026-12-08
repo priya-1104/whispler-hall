@@ -8,7 +8,12 @@ import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
 import { PuzzleModal, type PuzzleModalContext } from './components/PuzzleModal';
 import { DEFAULT_AUDIO_SETTINGS, HorrorAudioEngine } from './game/audio';
-import { loadProgression, recordRunProgression } from './game/endings';
+import {
+  loadPreferences,
+  loadProgression,
+  recordRunProgression,
+  savePreferences,
+} from './game/endings';
 import { WhisperHallEngine } from './game/engine';
 import type {
   AudioSettings,
@@ -17,6 +22,7 @@ import type {
   GameScreenState,
   HudSnapshot,
   LevelResult,
+  PlayerPreferences,
   PuzzleStation,
   SavedProgression,
   Vec2,
@@ -59,7 +65,8 @@ const INITIAL_HUD: HudSnapshot = {
   flashlightLowBattery: false,
   flashlightBrightness: 'MEDIUM',
   monsterState: null,
-  difficulty: 'SURVIVAL',
+  difficulty: 'NORMAL',
+  isNewGamePlus: false,
   jumpScareAlpha: 0,
   evidenceCollected: 0,
   totalEvidence: 0,
@@ -72,17 +79,26 @@ export default function App() {
   const engineRef = useRef<WhisperHallEngine | null>(null);
   const audioRef = useRef<HorrorAudioEngine | null>(null);
 
+  const [initialPrefs] = useState<PlayerPreferences>(() => loadPreferences());
+  const [progression, setProgression] = useState<SavedProgression>(() =>
+    loadProgression()
+  );
+
   const [screen, setScreen] = useState<GameScreenState>('TITLE_MENU');
-  const [selectedLevel, setSelectedLevel] = useState<number>(1);
-  const [difficulty, setDifficulty] = useState<DifficultyMode>('SURVIVAL');
+  const [selectedLevel, setSelectedLevel] = useState<number>(
+    initialPrefs.selectedLevel
+  );
+  const [difficulty, setDifficulty] = useState<DifficultyMode>(
+    initialPrefs.difficulty
+  );
+  const [newGamePlus, setNewGamePlus] = useState<boolean>(
+    initialPrefs.newGamePlus && loadProgression().newGamePlusUnlocked
+  );
   const [audioSettings, setAudioSettings] = useState<AudioSettings>(
     DEFAULT_AUDIO_SETTINGS
   );
   const [showAudioSettings, setShowAudioSettings] = useState<boolean>(false);
   const [showArchive, setShowArchive] = useState<boolean>(false);
-  const [progression, setProgression] = useState<SavedProgression>(() =>
-    loadProgression()
-  );
   const [activeEnding, setActiveEnding] = useState<{
     endingId: EndingId;
     isNewEnding: boolean;
@@ -94,7 +110,25 @@ export default function App() {
     station: PuzzleStation;
     context: PuzzleModalContext;
   } | null>(null);
-  const [showTouchControls, setShowTouchControls] = useState<boolean>(true);
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(
+    initialPrefs.showTouchControls
+  );
+
+  // Persist player preferences across sessions
+  useEffect(() => {
+    savePreferences({
+      difficulty,
+      newGamePlus: newGamePlus && progression.newGamePlusUnlocked,
+      selectedLevel,
+      showTouchControls,
+    });
+  }, [
+    difficulty,
+    newGamePlus,
+    selectedLevel,
+    showTouchControls,
+    progression.newGamePlusUnlocked,
+  ]);
 
   // Initialize audio & canvas engine once
   useEffect(() => {
@@ -116,6 +150,7 @@ export default function App() {
           ...result,
           endingId: saved.endingId,
           isNewEnding: saved.isNewEnding,
+          newlyUnlockedAchievements: saved.newlyUnlockedAchievements,
         };
         setLastResult(enriched);
         if (result.levelId === 3 && saved.endingId) {
@@ -138,6 +173,7 @@ export default function App() {
           ...result,
           endingId,
           isNewEnding: saved.isNewEnding,
+          newlyUnlockedAchievements: saved.newlyUnlockedAchievements,
         };
         setLastResult(enriched);
         setActiveEnding({
@@ -151,6 +187,10 @@ export default function App() {
         setScreen('PUZZLE');
       },
     });
+    engine.setDifficulty(initialPrefs.difficulty);
+    engine.setNewGamePlus(
+      initialPrefs.newGamePlus && loadProgression().newGamePlusUnlocked
+    );
     engineRef.current = engine;
 
     const handleResize = () => {
@@ -163,13 +203,21 @@ export default function App() {
       window.removeEventListener('resize', handleResize);
       engine.stop();
     };
-  }, []);
+  }, [initialPrefs]);
 
   const handleStartGame = useCallback(
-    (levelId: number) => {
+    (levelId: number, overrideNgPlus?: boolean) => {
       const engine = engineRef.current;
       const audio = audioRef.current;
       if (!engine || !audio) return;
+
+      const useNgPlus =
+        typeof overrideNgPlus === 'boolean'
+          ? overrideNgPlus && progression.newGamePlusUnlocked
+          : newGamePlus && progression.newGamePlusUnlocked;
+      if (typeof overrideNgPlus === 'boolean') {
+        setNewGamePlus(useNgPlus);
+      }
 
       audio.init();
       setSelectedLevel(levelId);
@@ -179,9 +227,9 @@ export default function App() {
       setShowArchive(false);
       setScreen('PLAYING');
       engine.resizeViewport(window.innerWidth, window.innerHeight);
-      engine.start(levelId, difficulty);
+      engine.start(levelId, difficulty, useNgPlus);
     },
-    [difficulty]
+    [difficulty, newGamePlus, progression.newGamePlusUnlocked]
   );
 
   const handleRestart = useCallback(() => {
@@ -193,8 +241,12 @@ export default function App() {
     setActivePuzzle(null);
     setLastResult(null);
     setScreen('PLAYING');
-    engine.start(selectedLevel, difficulty);
-  }, [selectedLevel, difficulty]);
+    engine.start(
+      selectedLevel,
+      difficulty,
+      newGamePlus && progression.newGamePlusUnlocked
+    );
+  }, [selectedLevel, difficulty, newGamePlus, progression.newGamePlusUnlocked]);
 
   const handlePause = useCallback(() => {
     const engine = engineRef.current;
@@ -507,6 +559,7 @@ export default function App() {
         <PuzzleModal
           station={activePuzzle.station}
           context={activePuzzle.context}
+          difficulty={difficulty}
           onSolve={handleSolvePuzzle}
           onCancel={handleCancelPuzzle}
           onBeep={(isError) => audioRef.current?.playPuzzleKeyBeep(isError)}
@@ -522,6 +575,7 @@ export default function App() {
             screen={screen}
             selectedLevel={selectedLevel}
             difficulty={difficulty}
+            newGamePlus={newGamePlus && progression.newGamePlusUnlocked}
             isMuted={audioSettings.muted}
             lastResult={lastResult}
             progression={progression}
@@ -529,6 +583,11 @@ export default function App() {
             onSelectDifficulty={(d) => {
               setDifficulty(d);
               engineRef.current?.setDifficulty(d);
+            }}
+            onToggleNewGamePlus={(enabled) => {
+              const next = enabled && progression.newGamePlusUnlocked;
+              setNewGamePlus(next);
+              engineRef.current?.setNewGamePlus(next);
             }}
             onStartGame={handleStartGame}
             onResume={handleResume}

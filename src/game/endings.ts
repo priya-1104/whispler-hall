@@ -1,4 +1,11 @@
-import type { EndingId, LevelResult, SavedProgression } from './types';
+import type {
+  AchievementId,
+  DifficultyMode,
+  EndingId,
+  LevelResult,
+  PlayerPreferences,
+  SavedProgression,
+} from './types';
 
 export interface CinematicScene {
   timestamp: string;
@@ -25,6 +32,143 @@ export interface CampaignEvidenceEntry {
   title: string;
   summary: string;
 }
+
+export interface DifficultySpec {
+  id: DifficultyMode;
+  label: string;
+  shortHint: string;
+  enemySpeedLabel: string;
+  detectionLabel: string;
+  batteryLabel: string;
+  puzzleHintsLabel: string;
+}
+
+export const DIFFICULTY_SPECS: Record<DifficultyMode, DifficultySpec> = {
+  EASY: {
+    id: 'EASY',
+    label: 'Easy',
+    shortHint: 'Forgiving stealth · Guided hints',
+    enemySpeedLabel: '82% Speed',
+    detectionLabel: 'Reduced Sense',
+    batteryLabel: 'Slow Drain (-32%)',
+    puzzleHintsLabel: 'Auto-Guided + Full Hints',
+  },
+  NORMAL: {
+    id: 'NORMAL',
+    label: 'Normal',
+    shortHint: 'Balanced horror · Standard hints',
+    enemySpeedLabel: '100% Speed',
+    detectionLabel: 'Standard Sense',
+    batteryLabel: 'Standard Drain',
+    puzzleHintsLabel: 'Progressive Hints',
+  },
+  HARD: {
+    id: 'HARD',
+    label: 'Hard',
+    shortHint: 'Faster stalkers · Cryptic hints',
+    enemySpeedLabel: '110% Speed',
+    detectionLabel: 'Sharp Hearing',
+    batteryLabel: 'High Drain (+25%)',
+    puzzleHintsLabel: 'Cryptic Hints Only',
+  },
+  NIGHTMARE: {
+    id: 'NIGHTMARE',
+    label: 'Nightmare',
+    shortHint: 'Relentless hunt · Zero spoilers',
+    enemySpeedLabel: '118% Speed',
+    detectionLabel: 'Keen Sight & Hearing',
+    batteryLabel: 'Rapid Drain (+45%)',
+    puzzleHintsLabel: 'No Puzzle Hints',
+  },
+};
+
+export const DIFFICULTY_ORDER: DifficultyMode[] = [
+  'EASY',
+  'NORMAL',
+  'HARD',
+  'NIGHTMARE',
+];
+
+export function formatDifficultyLabel(diff?: DifficultyMode | string): string {
+  switch (diff) {
+    case 'EASY':
+    case 'STORY':
+      return 'Easy';
+    case 'HARD':
+      return 'Hard';
+    case 'NIGHTMARE':
+      return 'Nightmare';
+    case 'NORMAL':
+    case 'SURVIVAL':
+    default:
+      return 'Normal';
+  }
+}
+
+export function normalizeDifficultyMode(raw?: string | null): DifficultyMode {
+  if (raw === 'EASY' || raw === 'STORY') return 'EASY';
+  if (raw === 'HARD') return 'HARD';
+  if (raw === 'NIGHTMARE') return 'NIGHTMARE';
+  return 'NORMAL';
+}
+
+export interface AchievementDefinition {
+  id: AchievementId;
+  title: string;
+  description: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'crimson';
+}
+
+export const ACHIEVEMENT_CATALOG: AchievementDefinition[] = [
+  {
+    id: 'FIRST_ESCAPE',
+    title: 'Out of the Dark',
+    description: 'Clear any Whisper Hall sector for the first time.',
+    tier: 'bronze',
+  },
+  {
+    id: 'SECRET_TUNNEL',
+    title: 'Beneath Elevator B',
+    description: 'Unlock the Secret Escape Ending.',
+    tier: 'silver',
+  },
+  {
+    id: 'TRUE_SURVIVOR',
+    title: 'The Whispering Truth',
+    description: 'Uncover every file, clue, and objective to earn the True Ending.',
+    tier: 'gold',
+  },
+  {
+    id: 'COLLECTOR',
+    title: 'Forensic Archivist',
+    description: 'Recover all 7 Evidence Dossiers across Levels 1–3.',
+    tier: 'silver',
+  },
+  {
+    id: 'HARDENED',
+    title: 'Into Deeper Shadow',
+    description: 'Escape any sector on Hard or Nightmare difficulty.',
+    tier: 'silver',
+  },
+  {
+    id: 'NIGHTMARE_CLEAR',
+    title: 'Bane of St. Jude',
+    description: 'Escape St. Jude Hospital (Level 3) on Nightmare difficulty.',
+    tier: 'crimson',
+  },
+  {
+    id: 'NG_PLUS_CLEAR',
+    title: 'Cycle Broken',
+    description: 'Complete Level 3 in New Game+ mode.',
+    tier: 'gold',
+  },
+  {
+    id: 'GHOST_RUNNER',
+    title: 'Silent Echo',
+    description: 'Complete any sector without losing any health.',
+    tier: 'gold',
+  },
+];
 
 export const CAMPAIGN_EVIDENCE_CATALOG: CampaignEvidenceEntry[] = [
   {
@@ -232,13 +376,56 @@ export const ENDING_ORDER: EndingId[] = [
 ];
 
 const STORAGE_KEY = 'whisper_hall_progression_v1';
+const PREFS_STORAGE_KEY = 'whisper_hall_preferences_v1';
+
+export function createDefaultPreferences(): PlayerPreferences {
+  return {
+    difficulty: 'NORMAL',
+    newGamePlus: false,
+    selectedLevel: 1,
+    showTouchControls: true,
+  };
+}
+
+export function loadPreferences(): PlayerPreferences {
+  const def = createDefaultPreferences();
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<PlayerPreferences>;
+    return {
+      difficulty: normalizeDifficultyMode(parsed.difficulty),
+      newGamePlus: Boolean(parsed.newGamePlus),
+      selectedLevel:
+        parsed.selectedLevel === 1 || parsed.selectedLevel === 2 || parsed.selectedLevel === 3
+          ? parsed.selectedLevel
+          : 1,
+      showTouchControls:
+        typeof parsed.showTouchControls === 'boolean'
+          ? parsed.showTouchControls
+          : true,
+    };
+  } catch {
+    return def;
+  }
+}
+
+export function savePreferences(prefs: PlayerPreferences): void {
+  try {
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage restriction
+  }
+}
 
 export function createDefaultProgression(): SavedProgression {
   return {
     version: 1,
+    newGamePlusUnlocked: false,
+    unlockedAchievements: [],
     unlockedEndings: [],
     endingUnlockTimes: {},
-    unlockedLevels: [1, 2, 3], // All 3 sectors remain playable/replayable while preserving progression badges
+    unlockedLevels: [1, 2, 3],
     completedLevels: [],
     bestTimes: {},
     discoveredEvidenceIds: [],
@@ -248,21 +435,35 @@ export function createDefaultProgression(): SavedProgression {
 }
 
 export function loadProgression(): SavedProgression {
+  const def = createDefaultProgression();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return createDefaultProgression();
+    if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<SavedProgression>;
-    const def = createDefaultProgression();
+    const validAchIds = new Set(ACHIEVEMENT_CATALOG.map((a) => a.id));
+    const completedLevels = Array.isArray(parsed.completedLevels)
+      ? parsed.completedLevels.filter((n) => typeof n === 'number')
+      : [];
+    const unlockedEndings = Array.isArray(parsed.unlockedEndings)
+      ? parsed.unlockedEndings.filter((id): id is EndingId => id in ENDING_CATALOG)
+      : [];
+    const storyCompleted =
+      Boolean(parsed.newGamePlusUnlocked) ||
+      completedLevels.includes(3) ||
+      unlockedEndings.some((e) => e !== 'BAD_ENDING');
+
     return {
       version: 1,
-      unlockedEndings: Array.isArray(parsed.unlockedEndings)
-        ? parsed.unlockedEndings.filter((id): id is EndingId => id in ENDING_CATALOG)
+      newGamePlusUnlocked: storyCompleted,
+      unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
+        ? parsed.unlockedAchievements.filter((id): id is AchievementId =>
+            validAchIds.has(id)
+          )
         : [],
+      unlockedEndings,
       endingUnlockTimes: parsed.endingUnlockTimes ?? {},
       unlockedLevels: [1, 2, 3],
-      completedLevels: Array.isArray(parsed.completedLevels)
-        ? parsed.completedLevels.filter((n) => typeof n === 'number')
-        : [],
+      completedLevels,
       bestTimes: parsed.bestTimes ?? {},
       discoveredEvidenceIds: Array.isArray(parsed.discoveredEvidenceIds)
         ? parsed.discoveredEvidenceIds
@@ -273,7 +474,7 @@ export function loadProgression(): SavedProgression {
       totalRuns: typeof parsed.totalRuns === 'number' ? parsed.totalRuns : def.totalRuns,
     };
   } catch {
-    return createDefaultProgression();
+    return def;
   }
 }
 
@@ -330,10 +531,16 @@ export function recordRunProgression(
   result: LevelResult,
   isVictory: boolean,
   newClueIds: string[]
-): { progression: SavedProgression; endingId: EndingId | undefined; isNewEnding: boolean } {
+): {
+  progression: SavedProgression;
+  endingId: EndingId | undefined;
+  isNewEnding: boolean;
+  newlyUnlockedAchievements: AchievementId[];
+} {
   const prev = loadProgression();
   const next: SavedProgression = {
     ...prev,
+    unlockedAchievements: [...prev.unlockedAchievements],
     unlockedEndings: [...prev.unlockedEndings],
     endingUnlockTimes: { ...prev.endingUnlockTimes },
     unlockedLevels: [1, 2, 3],
@@ -363,11 +570,11 @@ export function recordRunProgression(
     if (prevBest === undefined || result.elapsedTime < prevBest) {
       next.bestTimes[result.levelId] = result.elapsedTime;
     }
+    if (result.levelId === 3) {
+      next.newGamePlusUnlocked = true;
+    }
   }
 
-  // Trigger an ending unlock on:
-  // - Any defeat (Bad Ending)
-  // - Level 3 victory (Normal / Secret / True Ending)
   let endingId: EndingId | undefined = undefined;
   let isNewEnding = false;
   if (!isVictory || result.levelId === 3) {
@@ -385,6 +592,36 @@ export function recordRunProgression(
     }
   }
 
+  // Evaluate achievements while preserving all previously unlocked achievements
+  const newlyUnlockedAchievements: AchievementId[] = [];
+  const grant = (ach: AchievementId) => {
+    if (!next.unlockedAchievements.includes(ach)) {
+      next.unlockedAchievements.push(ach);
+      newlyUnlockedAchievements.push(ach);
+    }
+  };
+
+  if (isVictory) {
+    grant('FIRST_ESCAPE');
+    if (result.healthRemaining >= 100) {
+      grant('GHOST_RUNNER');
+    }
+    if (result.difficulty === 'HARD' || result.difficulty === 'NIGHTMARE') {
+      grant('HARDENED');
+    }
+    if (result.levelId === 3 && result.difficulty === 'NIGHTMARE') {
+      grant('NIGHTMARE_CLEAR');
+    }
+    if (result.levelId === 3 && result.isNewGamePlus) {
+      grant('NG_PLUS_CLEAR');
+    }
+  }
+  if (endingId === 'SECRET_ESCAPE') grant('SECRET_TUNNEL');
+  if (endingId === 'TRUE_ENDING') grant('TRUE_SURVIVOR');
+  if (next.discoveredEvidenceIds.length >= CAMPAIGN_EVIDENCE_CATALOG.length) {
+    grant('COLLECTOR');
+  }
+
   saveProgression(next);
-  return { progression: next, endingId, isNewEnding };
+  return { progression: next, endingId, isNewEnding, newlyUnlockedAchievements };
 }

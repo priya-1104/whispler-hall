@@ -14,13 +14,18 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { AccessCardItem, PuzzleModalContext, PuzzleStation } from '../game/types';
+import type {
+  DifficultyMode,
+  PuzzleModalContext,
+  PuzzleStation,
+} from '../game/types';
 
 export type { PuzzleModalContext };
 
 interface PuzzleModalProps {
   station: PuzzleStation;
   context: PuzzleModalContext;
+  difficulty: DifficultyMode;
   onSolve: (stationId: string, extra?: { terminalAction?: string }) => void;
   onCancel: () => void;
   onBeep: (isError?: boolean) => void;
@@ -152,12 +157,24 @@ function GlyphIcon({ id, className = 'h-6 w-6' }: { id: string; className?: stri
 export function PuzzleModal({
   station,
   context,
+  difficulty,
   onSolve,
   onCancel,
   onBeep,
   onSolvedAudio,
 }: PuzzleModalProps) {
-  const [hintStep, setHintStep] = useState<number>(0);
+  const maxAllowedHints =
+    difficulty === 'NIGHTMARE'
+      ? 0
+      : difficulty === 'HARD'
+        ? Math.min(1, station.hints.length)
+        : station.hints.length;
+  const allowCircuitHighlight =
+    difficulty === 'EASY' || difficulty === 'NORMAL';
+
+  const [hintStep, setHintStep] = useState<number>(() =>
+    difficulty === 'EASY' && maxAllowedHints > 0 ? 1 : 0
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completed, setCompleted] = useState<boolean>(false);
 
@@ -296,7 +313,7 @@ export function PuzzleModal({
 
   const handleRequestHint = () => {
     onBeep(false);
-    if (station.type === 'circuit') {
+    if (station.type === 'circuit' && allowCircuitHighlight) {
       const wrongIdx = INITIAL_CIRCUIT_GRID.findIndex((spec, idx) => {
         if (!spec.onSolutionPath) return false;
         const curPorts = getTilePorts(spec.shape, circuitRots[idx]).slice().sort().join(',');
@@ -305,7 +322,7 @@ export function PuzzleModal({
       });
       setHighlightedCell(wrongIdx >= 0 ? wrongIdx : null);
     }
-    setHintStep((prev) => Math.min(station.hints.length, prev + 1));
+    setHintStep((prev) => Math.min(maxAllowedHints, prev + 1));
   };
 
   // Terminal command handler
@@ -1077,19 +1094,27 @@ export function PuzzleModal({
         <div className="mt-5 flex items-center justify-between border-t border-slate-800 pt-4">
           <button
             type="button"
-            disabled={hintStep >= station.hints.length && station.type !== 'circuit'}
+            disabled={
+              maxAllowedHints === 0 ||
+              (hintStep >= maxAllowedHints &&
+                (!allowCircuitHighlight || station.type !== 'circuit'))
+            }
             onClick={handleRequestHint}
             className="flex h-9 items-center gap-1.5 border border-amber-500/40 bg-amber-950/20 px-3 text-xs font-medium text-amber-300 hover:bg-amber-950/40 disabled:opacity-45"
           >
             <Lightbulb className="h-3.5 w-3.5" />
             <span>
-              {hintStep === 0
-                ? 'Need a Hint?'
-                : hintStep < station.hints.length
-                  ? 'Show Full Solution Hint'
-                  : station.type === 'circuit'
-                    ? 'Highlight Next Tile'
-                    : 'All Hints Shown'}
+              {maxAllowedHints === 0
+                ? 'Hints Disabled (Nightmare)'
+                : hintStep === 0
+                  ? 'Need a Hint?'
+                  : hintStep < maxAllowedHints
+                    ? 'Show Full Solution Hint'
+                    : allowCircuitHighlight && station.type === 'circuit'
+                      ? 'Highlight Next Tile'
+                      : difficulty === 'HARD'
+                        ? 'Cryptic Hint Only (Hard)'
+                        : 'All Hints Shown'}
             </span>
           </button>
 

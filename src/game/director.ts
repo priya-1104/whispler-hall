@@ -31,37 +31,53 @@ export interface DirectorDifficultyProfile {
 }
 
 export const DIRECTOR_PROFILES: Record<DifficultyMode, DirectorDifficultyProfile> = {
-  STORY: {
-    baseTension: 0.16,
-    progressWeight: 0.22,
-    maxTension: 0.76,
-    reliefDuration: 11.5,
-    eventCooldownMin: 11.5,
-    eventCooldownMax: 17.5,
-    outageCooldownMin: 20,
-    outageCooldownMax: 29,
-    outageDuration: 1.8,
-    antiCampSeconds: 15.5,
-    minSafeHealthForJumpScare: 42,
-    maxSpeedBoost: 0.04,
-    reliefSlowFactor: 0.85,
-    adaptiveAssistHealth: 45,
+  EASY: {
+    baseTension: 0.15,
+    progressWeight: 0.2,
+    maxTension: 0.72,
+    reliefDuration: 12.0,
+    eventCooldownMin: 12.0,
+    eventCooldownMax: 18.0,
+    outageCooldownMin: 21,
+    outageCooldownMax: 30,
+    outageDuration: 1.6,
+    antiCampSeconds: 16.0,
+    minSafeHealthForJumpScare: 45,
+    maxSpeedBoost: 0.03,
+    reliefSlowFactor: 0.84,
+    adaptiveAssistHealth: 48,
   },
-  SURVIVAL: {
-    baseTension: 0.24,
-    progressWeight: 0.32,
-    maxTension: 0.92,
-    reliefDuration: 7.5,
-    eventCooldownMin: 8.0,
-    eventCooldownMax: 13.5,
-    outageCooldownMin: 14.5,
-    outageCooldownMax: 22,
-    outageDuration: 2.6,
-    antiCampSeconds: 10.5,
+  NORMAL: {
+    baseTension: 0.23,
+    progressWeight: 0.3,
+    maxTension: 0.9,
+    reliefDuration: 8.0,
+    eventCooldownMin: 8.5,
+    eventCooldownMax: 14.0,
+    outageCooldownMin: 15,
+    outageCooldownMax: 22.5,
+    outageDuration: 2.5,
+    antiCampSeconds: 11.0,
     minSafeHealthForJumpScare: 30,
-    maxSpeedBoost: 0.11,
+    maxSpeedBoost: 0.1,
     reliefSlowFactor: 0.9,
     adaptiveAssistHealth: 28,
+  },
+  HARD: {
+    baseTension: 0.3,
+    progressWeight: 0.34,
+    maxTension: 0.96,
+    reliefDuration: 6.0,
+    eventCooldownMin: 6.8,
+    eventCooldownMax: 11.5,
+    outageCooldownMin: 12.5,
+    outageCooldownMax: 19,
+    outageDuration: 2.9,
+    antiCampSeconds: 8.8,
+    minSafeHealthForJumpScare: 24,
+    maxSpeedBoost: 0.14,
+    reliefSlowFactor: 0.93,
+    adaptiveAssistHealth: 15,
   },
   NIGHTMARE: {
     baseTension: 0.36,
@@ -141,17 +157,28 @@ export class HorrorDirector {
 
   private recentEvents: DirectorEventKind[] = [];
   private perEventCooldown = new Map<DirectorEventKind, number>();
+  private isNewGamePlus = false;
 
-  public reset(levelId: number, difficulty: DifficultyMode, startX: number, startY: number): void {
+  public reset(
+    levelId: number,
+    difficulty: DifficultyMode,
+    startX: number,
+    startY: number,
+    isNewGamePlus = false
+  ): void {
     const profile = DIRECTOR_PROFILES[difficulty];
+    this.isNewGamePlus = isNewGamePlus;
     this.phase = 'BUILD_UP';
-    this.tension = profile.baseTension;
+    this.tension = Math.min(1, profile.baseTension + (isNewGamePlus ? 0.06 : 0));
     this.reliefTimer = 0;
-    this.eventCooldown = levelId === 1 ? 8.5 : profile.eventCooldownMin * 0.9;
+    this.eventCooldown =
+      (levelId === 1 ? 8.5 : profile.eventCooldownMin * 0.9) *
+      (isNewGamePlus ? 0.88 : 1);
     this.outageCooldown =
-      levelId === 3 ? profile.outageCooldownMin * 0.85 : profile.outageCooldownMax;
+      (levelId === 3 ? profile.outageCooldownMin * 0.85 : profile.outageCooldownMax) *
+      (isNewGamePlus ? 0.86 : 1);
     this.jumpScareCooldown = levelId === 3 ? 16 : 22;
-    this.nudgeCooldown = 12;
+    this.nudgeCooldown = isNewGamePlus ? 10 : 12;
 
     this.anchorX = startX;
     this.anchorY = startY;

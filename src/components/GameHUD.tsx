@@ -14,6 +14,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { formatDifficultyLabel } from '../game/endings';
 import type { HudSnapshot, WhisperDirection } from '../game/types';
 
 interface GameHUDProps {
@@ -334,20 +335,43 @@ export function GameHUD({
                       )
                     )}
                     <span className="mx-1.5 text-slate-600">·</span>
-                    <span className="text-slate-400">
-                      {hud.difficulty === 'STORY'
-                        ? 'Cautious'
-                        : hud.difficulty === 'NIGHTMARE'
-                          ? 'Nightmare'
-                          : 'Standard'}
+                    <span
+                      className={
+                        hud.difficulty === 'NIGHTMARE'
+                          ? 'text-red-400 font-semibold'
+                          : hud.difficulty === 'HARD'
+                            ? 'text-amber-300 font-semibold'
+                            : 'text-slate-400'
+                      }
+                    >
+                      {formatDifficultyLabel(hud.difficulty)}
                     </span>
+                    {hud.isNewGamePlus && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span className="text-amber-300 font-semibold">NG+</span>
+                      </>
+                    )}
                   </span>
                 ) : hud.timeRemaining !== null ? (
                   <span className={lowTime ? 'text-red-400 font-semibold' : 'text-slate-200'}>
                     Time {formatTime(hud.timeRemaining)}
+                    <span className="mx-1.5 text-slate-600">·</span>
+                    <span className="text-slate-400">
+                      {formatDifficultyLabel(hud.difficulty)}
+                    </span>
+                    {hud.isNewGamePlus && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span className="text-amber-300 font-semibold">NG+</span>
+                      </>
+                    )}
                   </span>
                 ) : (
-                  <span className="text-slate-400">Training · Untimed</span>
+                  <span className="text-slate-400">
+                    Training · {formatDifficultyLabel(hud.difficulty)}
+                    {hud.isNewGamePlus ? ' · NG+' : ''}
+                  </span>
                 )}
                 {hud.totalEvidence > 0 && (
                   <>

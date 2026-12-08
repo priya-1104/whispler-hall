@@ -2,20 +2,29 @@ import { useState } from 'react';
 import {
   Archive,
   ArrowRight,
+  Award,
   BookOpen,
   CheckCircle2,
   Headphones,
+  Lock,
   Play,
   RotateCcw,
   Skull,
   SlidersHorizontal,
+  Sparkles,
   Trophy,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import corridorBackdrop from '../assets/images/whisper_hall_corridor_1796485711752.jpg';
-import { ENDING_ORDER } from '../game/endings';
+import {
+  ACHIEVEMENT_CATALOG,
+  DIFFICULTY_ORDER,
+  DIFFICULTY_SPECS,
+  ENDING_ORDER,
+  formatDifficultyLabel,
+} from '../game/endings';
 import { LEVEL_METADATA } from '../game/levels';
 import type {
   DifficultyMode,
@@ -28,40 +37,20 @@ interface MenuOverlaysProps {
   screen: GameScreenState;
   selectedLevel: number;
   difficulty: DifficultyMode;
+  newGamePlus: boolean;
   isMuted: boolean;
   lastResult: LevelResult | null;
   progression: SavedProgression;
   onSelectLevel: (levelId: number) => void;
   onSelectDifficulty: (difficulty: DifficultyMode) => void;
-  onStartGame: (levelId: number) => void;
+  onToggleNewGamePlus: (enabled: boolean) => void;
+  onStartGame: (levelId: number, overrideNgPlus?: boolean) => void;
   onResume: () => void;
   onRestart: () => void;
   onMainMenu: () => void;
   onToggleMute: () => void;
   onOpenAudioSettings: () => void;
   onOpenArchive: () => void;
-}
-
-const DIFFICULTY_OPTIONS: Array<{
-  id: DifficultyMode;
-  label: string;
-  hint: string;
-}> = [
-  { id: 'STORY', label: 'Cautious', hint: 'Generous relief · Soft hearing' },
-  { id: 'SURVIVAL', label: 'Standard', hint: 'Dynamic tension · Balanced hunt' },
-  { id: 'NIGHTMARE', label: 'Nightmare', hint: 'Keen hearing · Intense pacing' },
-];
-
-function formatDifficultyLabel(diff?: DifficultyMode): string {
-  switch (diff) {
-    case 'STORY':
-      return 'Cautious';
-    case 'NIGHTMARE':
-      return 'Nightmare';
-    case 'SURVIVAL':
-    default:
-      return 'Standard';
-  }
 }
 
 function formatDuration(seconds: number): string {
@@ -75,11 +64,13 @@ export function MenuOverlays({
   screen,
   selectedLevel,
   difficulty,
+  newGamePlus,
   isMuted,
   lastResult,
   progression,
   onSelectLevel,
   onSelectDifficulty,
+  onToggleNewGamePlus,
   onStartGame,
   onResume,
   onRestart,
@@ -120,7 +111,8 @@ export function MenuOverlays({
             >
               <Archive className="h-4 w-4 text-violet-300" />
               <span>
-                Endings ({progression.unlockedEndings.length}/{ENDING_ORDER.length})
+                Archive ({progression.unlockedEndings.length}/{ENDING_ORDER.length} ·{' '}
+                {progression.unlockedAchievements.length}/{ACHIEVEMENT_CATALOG.length})
               </span>
             </button>
             <button
@@ -175,35 +167,96 @@ export function MenuOverlays({
               the hall claims you.
             </p>
 
-            {/* Difficulty Mode Selection */}
+            {/* Difficulty Mode Selection (Easy / Normal / Hard / Nightmare) */}
             <div className="mt-6">
-              <div className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
-                Threat Difficulty
+              <div className="flex flex-wrap items-center justify-between gap-2 max-w-2xl">
+                <span className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                  Difficulty Mode (Saved Automatically)
+                </span>
+                <span className="font-mono-tabular text-[11px] text-sky-300">
+                  {DIFFICULTY_SPECS[difficulty].enemySpeedLabel} ·{' '}
+                  {DIFFICULTY_SPECS[difficulty].detectionLabel} ·{' '}
+                  {DIFFICULTY_SPECS[difficulty].batteryLabel} ·{' '}
+                  {DIFFICULTY_SPECS[difficulty].puzzleHintsLabel}
+                </span>
               </div>
-              <div className="mt-2 grid max-w-xl grid-cols-3 gap-2">
-                {DIFFICULTY_OPTIONS.map((opt) => {
-                  const active = difficulty === opt.id;
+              <div className="mt-2 grid max-w-2xl grid-cols-2 gap-2 sm:grid-cols-4">
+                {DIFFICULTY_ORDER.map((id) => {
+                  const opt = DIFFICULTY_SPECS[id];
+                  const active = difficulty === id;
                   return (
                     <button
-                      key={opt.id}
+                      key={id}
                       type="button"
-                      onClick={() => onSelectDifficulty(opt.id)}
+                      onClick={() => onSelectDifficulty(id)}
                       className={`border px-3 py-2 text-left transition-colors ${
                         active
-                          ? opt.id === 'NIGHTMARE'
-                            ? 'border-red-500/80 bg-red-950/40 text-white'
-                            : 'border-sky-400/80 bg-[#0E1726]/90 text-white'
+                          ? id === 'NIGHTMARE'
+                            ? 'border-red-500/85 bg-red-950/45 text-white'
+                            : id === 'HARD'
+                              ? 'border-amber-400/80 bg-amber-950/35 text-white'
+                              : id === 'EASY'
+                                ? 'border-emerald-400/80 bg-emerald-950/30 text-white'
+                                : 'border-sky-400/85 bg-[#0E1726]/90 text-white'
                           : 'border-slate-800/90 bg-[#0B0E14]/80 text-slate-300 hover:border-slate-600'
                       }`}
                     >
                       <div className="text-xs font-semibold">{opt.label}</div>
                       <div className="mt-0.5 text-[10px] text-slate-400 leading-tight">
-                        {opt.hint}
+                        {opt.shortHint}
                       </div>
                     </button>
                   );
                 })}
               </div>
+            </div>
+
+            {/* New Game Plus Toggle */}
+            <div className="mt-3 max-w-2xl">
+              {progression.newGamePlusUnlocked ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleNewGamePlus(!newGamePlus)}
+                  aria-pressed={newGamePlus}
+                  className={`flex w-full items-center justify-between gap-3 border px-3.5 py-2.5 text-left transition-colors ${
+                    newGamePlus
+                      ? 'border-amber-400/85 bg-amber-950/30 text-white'
+                      : 'border-slate-800/90 bg-[#0B0E14]/80 text-slate-300 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Sparkles
+                      className={`h-4 w-4 shrink-0 ${
+                        newGamePlus ? 'text-amber-300' : 'text-slate-500'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-xs font-semibold">
+                        New Game+ Mode {newGamePlus ? '(Active)' : '(Off)'}
+                      </div>
+                      <div className="text-[10px] text-slate-400">
+                        +1 Bonus Sound Decoy · +9% Enemy Speed · +12% Detection & Battery Drain · Tighter Level 2 Clock
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`font-mono-tabular px-2.5 py-1 text-[10px] font-bold uppercase border ${
+                      newGamePlus
+                        ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-slate-900 text-slate-400'
+                    }`}
+                  >
+                    {newGamePlus ? 'ON' : 'ENABLE'}
+                  </span>
+                </button>
+              ) : (
+                <div className="flex items-center justify-between gap-3 border border-slate-800/70 bg-[#090C12]/75 px-3.5 py-2 text-slate-500">
+                  <div className="flex items-center gap-2 text-xs">
+                    <Lock className="h-3.5 w-3.5" />
+                    <span>New Game+ Locked — Complete the St. Jude story (Level 3) to unlock.</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Primary Actions */}
@@ -214,7 +267,11 @@ export function MenuOverlays({
                 className="flex h-12 items-center gap-2.5 bg-sky-500 px-6 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-400 focus-visible:outline-2 focus-visible:outline-white whitespace-nowrap shrink-0"
               >
                 <Play className="h-4 w-4 fill-current" />
-                <span>Start Game</span>
+                <span>
+                  {newGamePlus && progression.newGamePlusUnlocked
+                    ? `Start NG+ (${DIFFICULTY_SPECS[difficulty].label})`
+                    : `Start Game (${DIFFICULTY_SPECS[difficulty].label})`}
+                </span>
               </button>
 
               <button
@@ -500,6 +557,7 @@ export function MenuOverlays({
                   <div className="text-slate-400">Difficulty</div>
                   <div className="mt-1 text-sm font-semibold text-slate-200">
                     {formatDifficultyLabel(lastResult.difficulty)}
+                    {lastResult.isNewGamePlus ? ' · NG+' : ''}
                   </div>
                 </div>
               </div>
@@ -523,6 +581,28 @@ export function MenuOverlays({
                   </div>
                 </div>
               </div>
+              {lastResult.newlyUnlockedAchievements &&
+                lastResult.newlyUnlockedAchievements.length > 0 && (
+                  <div className="border-t border-slate-800/70 pt-3 text-left">
+                    <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 uppercase">
+                      <Award className="h-3.5 w-3.5" />
+                      <span>Achievement Unlocked</span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {lastResult.newlyUnlockedAchievements.map((achId) => {
+                        const ach = ACHIEVEMENT_CATALOG.find((a) => a.id === achId);
+                        return (
+                          <span
+                            key={achId}
+                            className="border border-amber-500/40 bg-amber-950/30 px-2 py-0.5 text-[11px] text-amber-200"
+                          >
+                            {ach?.title ?? achId}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
             </div>
           )}
 

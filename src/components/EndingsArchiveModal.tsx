@@ -1,13 +1,16 @@
 import {
+  Award,
   CheckCircle2,
   FileText,
   Film,
   Lock,
   Play,
+  Sparkles,
   Trophy,
   X,
 } from 'lucide-react';
 import {
+  ACHIEVEMENT_CATALOG,
   CAMPAIGN_EVIDENCE_CATALOG,
   ENDING_CATALOG,
   ENDING_ORDER,
@@ -50,10 +53,10 @@ export function EndingsArchiveModal({
         <div className="flex items-start justify-between gap-4 border-b border-slate-800 px-6 py-4">
           <div>
             <p className="font-mono-tabular text-[11px] font-semibold tracking-wider text-sky-400 uppercase">
-              St. Jude Case Archive · Persistent Save
+              St. Jude Case Archive · Persistent Across NG+ & Difficulties
             </p>
             <h2 id="archive-modal-title" className="font-display mt-0.5 text-xl font-bold text-white">
-              Unlocked Endings & Evidence ({unlockedCount} / {totalEndings})
+              Endings ({unlockedCount}/{totalEndings}) · Achievements ({progression.unlockedAchievements.length}/{ACHIEVEMENT_CATALOG.length})
             </h2>
           </div>
           <button
@@ -166,6 +169,50 @@ export function EndingsArchiveModal({
                       {found
                         ? ev.summary
                         : `Search ${ev.levelShort} corridors and rooms to recover this document.`}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Preserved Achievements */}
+          <section>
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold tracking-wider text-slate-400 uppercase">
+                Achievements (Preserved Across All Runs)
+              </h3>
+              {progression.newGamePlusUnlocked && (
+                <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] font-semibold text-amber-300">
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>New Game+ Unlocked</span>
+                </span>
+              )}
+            </div>
+            <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
+              {ACHIEVEMENT_CATALOG.map((ach) => {
+                const earned = progression.unlockedAchievements.includes(ach.id);
+                return (
+                  <div
+                    key={ach.id}
+                    className={`flex items-start gap-3 border p-3 ${
+                      earned
+                        ? 'border-amber-600/50 bg-amber-950/15'
+                        : 'border-slate-800/80 bg-[#0D1018]/60'
+                    }`}
+                  >
+                    {earned ? (
+                      <Award className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+                    ) : (
+                      <Lock className="mt-0.5 h-4 w-4 shrink-0 text-slate-600" />
+                    )}
+                    <div>
+                      <div className="text-xs font-semibold text-white">
+                        {ach.title}
+                      </div>
+                      <div className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                        {ach.description}
+                      </div>
                     </div>
                   </div>
                 );
