@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioSettingsModal } from './components/AudioSettingsModal';
+import { EndingCinematic } from './components/EndingCinematic';
+import { EndingSummaryScreen } from './components/EndingSummaryScreen';
+import { EndingsArchiveModal } from './components/EndingsArchiveModal';
 import { GameHUD } from './components/GameHUD';
 import { MenuOverlays } from './components/MenuOverlays';
 import { MobileControls } from './components/MobileControls';
 import { PuzzleModal, type PuzzleModalContext } from './components/PuzzleModal';
 import { DEFAULT_AUDIO_SETTINGS, HorrorAudioEngine } from './game/audio';
+import { loadProgression, recordRunProgression } from './game/endings';
 import { WhisperHallEngine } from './game/engine';
 import type {
   AudioSettings,
   DifficultyMode,
+  EndingId,
   GameScreenState,
   HudSnapshot,
   LevelResult,
   PuzzleStation,
+  SavedProgression,
   Vec2,
 } from './game/types';
 
@@ -55,6 +61,10 @@ const INITIAL_HUD: HudSnapshot = {
   monsterState: null,
   difficulty: 'SURVIVAL',
   jumpScareAlpha: 0,
+  evidenceCollected: 0,
+  totalEvidence: 0,
+  cluesDiscovered: 0,
+  totalClues: 0,
 };
 
 export default function App() {
@@ -69,6 +79,15 @@ export default function App() {
     DEFAULT_AUDIO_SETTINGS
   );
   const [showAudioSettings, setShowAudioSettings] = useState<boolean>(false);
+  const [showArchive, setShowArchive] = useState<boolean>(false);
+  const [progression, setProgression] = useState<SavedProgression>(() =>
+    loadProgression()
+  );
+  const [activeEnding, setActiveEnding] = useState<{
+    endingId: EndingId;
+    isNewEnding: boolean;
+    fromArchive?: boolean;
+  } | null>(null);
   const [hud, setHud] = useState<HudSnapshot>(INITIAL_HUD);
   const [lastResult, setLastResult] = useState<LevelResult | null>(null);
   const [activePuzzle, setActivePuzzle] = useState<{
@@ -90,13 +109,42 @@ export default function App() {
       onHudUpdate: (snapshot) => setHud(snapshot),
       onVictory: (result) => {
         setActivePuzzle(null);
-        setLastResult(result);
-        setScreen('VICTORY');
+        const clueIds = engine.getDiscoveredClueIds();
+        const saved = recordRunProgression(result, true, clueIds);
+        setProgression(saved.progression);
+        const enriched: LevelResult = {
+          ...result,
+          endingId: saved.endingId,
+          isNewEnding: saved.isNewEnding,
+        };
+        setLastResult(enriched);
+        if (result.levelId === 3 && saved.endingId) {
+          setActiveEnding({
+            endingId: saved.endingId,
+            isNewEnding: saved.isNewEnding,
+          });
+          setScreen('ENDING_CINEMATIC');
+        } else {
+          setScreen('VICTORY');
+        }
       },
       onGameOver: (result) => {
         setActivePuzzle(null);
-        setLastResult(result);
-        setScreen('GAME_OVER');
+        const clueIds = engine.getDiscoveredClueIds();
+        const saved = recordRunProgression(result, false, clueIds);
+        setProgression(saved.progression);
+        const endingId = saved.endingId ?? 'BAD_ENDING';
+        const enriched: LevelResult = {
+          ...result,
+          endingId,
+          isNewEnding: saved.isNewEnding,
+        };
+        setLastResult(enriched);
+        setActiveEnding({
+          endingId,
+          isNewEnding: saved.isNewEnding,
+        });
+        setScreen('ENDING_CINEMATIC');
       },
       onOpenPuzzle: (station, context) => {
         setActivePuzzle({ station, context });
@@ -127,6 +175,8 @@ export default function App() {
       setSelectedLevel(levelId);
       setActivePuzzle(null);
       setLastResult(null);
+      setActiveEnding(null);
+      setShowArchive(false);
       setScreen('PLAYING');
       engine.resizeViewport(window.innerWidth, window.innerHeight);
       engine.start(levelId, difficulty);
@@ -168,7 +218,13 @@ export default function App() {
       engine.clearInputs();
     }
     setActivePuzzle(null);
+    setActiveEnding(null);
     setScreen('TITLE_MENU');
+  }, []);
+
+  const handlePlayEndingCue = useCallback((endingId: EndingId) => {
+    audioRef.current?.init();
+    audioRef.current?.playEndingCue(endingId);
   }, []);
 
   const handleToggleMute = useCallback(() => {
@@ -274,6 +330,11 @@ export default function App() {
           handleCloseAudioSettings();
           return;
         }
+        if (showArchive) {
+          e.preventDefault();
+          setShowArchive(false);
+          return;
+        }
         if (screen === 'PLAYING') {
           e.preventDefault();
           handlePause();
@@ -291,14 +352,15 @@ export default function App() {
         }
       }
 
-      if (showAudioSettings) return;
+      if (showAudioSettings || showArchive) return;
 
       if (
         e.code === 'KeyR' &&
         (screen === 'PLAYING' ||
           screen === 'PAUSED' ||
           screen === 'GAME_OVER' ||
-          screen === 'VICTORY')
+          screen === 'VICTORY' ||
+          screen === 'ENDING_SUMMARY')
       ) {
         e.preventDefault();
         handleRestart();
@@ -382,6 +444,7 @@ export default function App() {
   }, [
     screen,
     showAudioSettings,
+    showArchive,
     handlePause,
     handleResume,
     handleRestart,
@@ -451,25 +514,82 @@ export default function App() {
         />
       )}
 
-      {/* Main Menu, Pause, Victory & Game Over Screens */}
-      {screen !== 'PUZZLE' && (
-        <MenuOverlays
-          screen={screen}
-          selectedLevel={selectedLevel}
-          difficulty={difficulty}
-          isMuted={audioSettings.muted}
-          lastResult={lastResult}
-          onSelectLevel={(lvl) => setSelectedLevel(lvl)}
-          onSelectDifficulty={(d) => {
-            setDifficulty(d);
-            engineRef.current?.setDifficulty(d);
+      {/* Main Menu, Pause & Level Clear Screens */}
+      {screen !== 'PUZZLE' &&
+        screen !== 'ENDING_CINEMATIC' &&
+        screen !== 'ENDING_SUMMARY' && (
+          <MenuOverlays
+            screen={screen}
+            selectedLevel={selectedLevel}
+            difficulty={difficulty}
+            isMuted={audioSettings.muted}
+            lastResult={lastResult}
+            progression={progression}
+            onSelectLevel={(lvl) => setSelectedLevel(lvl)}
+            onSelectDifficulty={(d) => {
+              setDifficulty(d);
+              engineRef.current?.setDifficulty(d);
+            }}
+            onStartGame={handleStartGame}
+            onResume={handleResume}
+            onRestart={handleRestart}
+            onMainMenu={handleMainMenu}
+            onToggleMute={handleToggleMute}
+            onOpenAudioSettings={handleOpenAudioSettings}
+            onOpenArchive={() => setShowArchive(true)}
+          />
+        )}
+
+      {/* Cinematic Ending Sequence */}
+      {screen === 'ENDING_CINEMATIC' && activeEnding && (
+        <EndingCinematic
+          endingId={activeEnding.endingId}
+          isNewEnding={activeEnding.isNewEnding}
+          onPlayCue={handlePlayEndingCue}
+          onComplete={() => {
+            if (activeEnding.fromArchive) {
+              setActiveEnding(null);
+              setScreen('TITLE_MENU');
+              setShowArchive(true);
+            } else {
+              setScreen('ENDING_SUMMARY');
+            }
           }}
-          onStartGame={handleStartGame}
-          onResume={handleResume}
-          onRestart={handleRestart}
+        />
+      )}
+
+      {/* Ending Summary Screen */}
+      {screen === 'ENDING_SUMMARY' && activeEnding && lastResult && (
+        <EndingSummaryScreen
+          endingId={activeEnding.endingId}
+          result={lastResult}
+          progression={progression}
+          isNewEnding={activeEnding.isNewEnding}
+          onReplayLevel={handleStartGame}
+          onReplayCinematic={() => setScreen('ENDING_CINEMATIC')}
+          onOpenArchive={() => setShowArchive(true)}
           onMainMenu={handleMainMenu}
-          onToggleMute={handleToggleMute}
-          onOpenAudioSettings={handleOpenAudioSettings}
+        />
+      )}
+
+      {/* Unlocked Endings, Evidence & Sector Replay Archive */}
+      {showArchive && (
+        <EndingsArchiveModal
+          progression={progression}
+          onClose={() => setShowArchive(false)}
+          onWatchEnding={(endingId) => {
+            setShowArchive(false);
+            setActiveEnding({
+              endingId,
+              isNewEnding: false,
+              fromArchive: screen === 'TITLE_MENU',
+            });
+            setScreen('ENDING_CINEMATIC');
+          }}
+          onReplayLevel={(lvlId) => {
+            setShowArchive(false);
+            handleStartGame(lvlId);
+          }}
         />
       )}
 

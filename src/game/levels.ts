@@ -229,8 +229,31 @@ function createLevel1Training(): LevelConfig {
         collected: false,
       },
     ],
+    evidenceItems: [
+      {
+        id: 'ev-l1-intake',
+        title: 'Intake Sheet #041',
+        summary:
+          'Admitting notes from West Quarantine describing patients who followed two conflicting hallway echoes.',
+        roomLabel: 'North Gurney Alcove',
+        x: 485,
+        y: 92,
+        collected: false,
+      },
+      {
+        id: 'ev-l1-memo',
+        title: 'Night Shift Audio Tape',
+        summary:
+          'Orderly log explaining why ultraviolet inspection beams reveal phosphor ink warnings on the linoleum.',
+        roomLabel: 'Lower East Lockers',
+        x: 675,
+        y: 485,
+        collected: false,
+      },
+    ],
     bloodStains: [
       {
+        id: 'clue-l1-1',
         x: 485,
         y: 215,
         rx: 26,
@@ -240,6 +263,7 @@ function createLevel1Training(): LevelConfig {
         hiddenUntilLit: true,
       },
       {
+        id: 'clue-l1-2',
         x: 760,
         y: 410,
         rx: 28,
@@ -726,8 +750,31 @@ function createLevel2Haunted(): LevelConfig {
         collected: false,
       },
     ],
+    evidenceItems: [
+      {
+        id: 'ev-l2-mimic',
+        title: 'Mimic Phenomenon Report',
+        summary:
+          'Acoustic study proving crimson echoes mimic exit beacons to lure disoriented staff into bolted shafts.',
+        roomLabel: 'North Alcove',
+        x: 465,
+        y: 88,
+        collected: false,
+      },
+      {
+        id: 'ev-l2-incident',
+        title: 'Evacuation Order 19-B',
+        summary:
+          'Emergency quarantine directive sealing the East Corridor at 02:14 AM during an electrical storm.',
+        roomLabel: 'East Containment Breach',
+        x: 1475,
+        y: 245,
+        collected: false,
+      },
+    ],
     bloodStains: [
       {
+        id: 'clue-l2-1',
         x: 465,
         y: 120,
         rx: 26,
@@ -737,6 +784,7 @@ function createLevel2Haunted(): LevelConfig {
         hiddenUntilLit: true,
       },
       {
+        id: 'clue-l2-2',
         x: 895,
         y: 365,
         rx: 28,
@@ -746,6 +794,7 @@ function createLevel2Haunted(): LevelConfig {
         hiddenUntilLit: true,
       },
       {
+        id: 'clue-l2-3',
         x: 1640,
         y: 382,
         rx: 32,
@@ -1245,18 +1294,59 @@ function createLevel3Hospital(): LevelConfig {
         collected: false,
       },
     ],
+    evidenceItems: [
+      {
+        id: 'ev-l3-blueprint',
+        title: 'Sub-Level Elevator Blueprint',
+        summary:
+          'Architectural schematic marking a concealed maintenance hatch beside jammed Elevator B.',
+        roomLabel: 'Patient Room 102',
+        x: 1290,
+        y: 215,
+        collected: false,
+      },
+      {
+        id: 'ev-l3-patient914',
+        title: 'Patient #914 Surgical Ledger',
+        summary:
+          'Classified Operation Theatre record detailing unauthorized acoustic-conditioning trials beneath Ward 103.',
+        roomLabel: 'Operation Theatre',
+        x: 1945,
+        y: 245,
+        collected: false,
+      },
+      {
+        id: 'ev-l3-confession',
+        title: "Director Vance's Confession Reel",
+        summary:
+          'Final magnetic tape naming the board members behind the Whisper Hall lockdown and how to purge the ward.',
+        roomLabel: 'ICU Ward 103',
+        x: 1175,
+        y: 905,
+        collected: false,
+      },
+    ],
+    secretHatch: {
+      id: 'l3-secret-hatch',
+      x: 288,
+      y: 82,
+      w: 46,
+      h: 28,
+      label: 'Elevator B Service Hatch',
+      requiredEvidenceId: 'ev-l3-blueprint',
+    },
     bloodStains: [
-      { x: 255, y: 540, rx: 32, ry: 18, angle: 0.3, clueText: 'CLUE: 3 ACCESS CARDS + 220V CIRCUIT' },
-      { x: 420, y: 540, rx: 30, ry: 16, angle: 0.1, clueText: 'UV: CARD 1 IN ELEVATORS · TERMINAL IN RECEPTION', hiddenUntilLit: true },
-      { x: 255, y: 245, rx: 28, ry: 16, angle: 0.05, clueText: 'UV SHAFT PLAQUE: 5 - 2 - 8', hiddenUntilLit: true },
-      { x: 695, y: 165, rx: 28, ry: 16, angle: -0.2, clueText: 'UV GLYPH I: CRESCENT MOON', hiddenUntilLit: true },
-      { x: 695, y: 315, rx: 28, ry: 16, angle: -0.4, clueText: 'HIDE IN CABINETS (E)' },
-      { x: 1180, y: 280, rx: 32, ry: 16, angle: 0.1, clueText: 'UV GLYPH II: EYE · III: BIOHAZARD', hiddenUntilLit: true },
-      { x: 1185, y: 535, rx: 30, ry: 16, angle: -0.15, clueText: 'UV: HIGH BEAM SPOTS STALKER FARTHER', hiddenUntilLit: true },
-      { x: 1830, y: 255, rx: 34, ry: 18, angle: 0.12, clueText: 'UV SURGICAL CODE: 914', hiddenUntilLit: true },
-      { x: 1755, y: 295, rx: 38, ry: 22, angle: 0.2, clueText: 'TURN OFF LIGHT (F) NEAR IT' },
-      { x: 1675, y: 745, rx: 30, ry: 16, angle: -0.2, clueText: 'TARGET BUS: 220V' },
-      { x: 1960, y: 540, rx: 30, ry: 16, angle: 0.08, clueText: 'UV: BREAKER CIRCUIT IN SOUTH-EAST ↓', hiddenUntilLit: true },
+      { id: 'clue-l3-1', x: 255, y: 540, rx: 32, ry: 18, angle: 0.3, clueText: 'CLUE: 3 ACCESS CARDS + 220V CIRCUIT' },
+      { id: 'clue-l3-2', x: 420, y: 540, rx: 30, ry: 16, angle: 0.1, clueText: 'UV: CARD 1 IN ELEVATORS · TERMINAL IN RECEPTION', hiddenUntilLit: true },
+      { id: 'clue-l3-3', x: 255, y: 245, rx: 28, ry: 16, angle: 0.05, clueText: 'UV SHAFT PLAQUE: 5 - 2 - 8', hiddenUntilLit: true },
+      { id: 'clue-l3-4', x: 695, y: 165, rx: 28, ry: 16, angle: -0.2, clueText: 'UV GLYPH I: CRESCENT MOON', hiddenUntilLit: true },
+      { id: 'clue-l3-5', x: 695, y: 315, rx: 28, ry: 16, angle: -0.4, clueText: 'HIDE IN CABINETS (E)' },
+      { id: 'clue-l3-6', x: 1180, y: 280, rx: 32, ry: 16, angle: 0.1, clueText: 'UV GLYPH II: EYE · III: BIOHAZARD', hiddenUntilLit: true },
+      { id: 'clue-l3-7', x: 1185, y: 535, rx: 30, ry: 16, angle: -0.15, clueText: 'UV: HIGH BEAM SPOTS STALKER FARTHER', hiddenUntilLit: true },
+      { id: 'clue-l3-8', x: 1830, y: 255, rx: 34, ry: 18, angle: 0.12, clueText: 'UV SURGICAL CODE: 914', hiddenUntilLit: true },
+      { id: 'clue-l3-9', x: 1755, y: 295, rx: 38, ry: 22, angle: 0.2, clueText: 'TURN OFF LIGHT (F) NEAR IT' },
+      { id: 'clue-l3-10', x: 1675, y: 745, rx: 30, ry: 16, angle: -0.2, clueText: 'TARGET BUS: 220V' },
+      { id: 'clue-l3-11', x: 1960, y: 540, rx: 30, ry: 16, angle: 0.08, clueText: 'UV: BREAKER CIRCUIT IN SOUTH-EAST ↓', hiddenUntilLit: true },
       { x: 2110, y: 540, rx: 36, ry: 20, angle: 0.1 },
     ],
     roomLabels: [

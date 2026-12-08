@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
+  Archive,
   ArrowRight,
   BookOpen,
+  CheckCircle2,
   Headphones,
   Play,
   RotateCcw,
@@ -13,8 +15,14 @@ import {
   X,
 } from 'lucide-react';
 import corridorBackdrop from '../assets/images/whisper_hall_corridor_1796485711752.jpg';
+import { ENDING_ORDER } from '../game/endings';
 import { LEVEL_METADATA } from '../game/levels';
-import type { DifficultyMode, GameScreenState, LevelResult } from '../game/types';
+import type {
+  DifficultyMode,
+  GameScreenState,
+  LevelResult,
+  SavedProgression,
+} from '../game/types';
 
 interface MenuOverlaysProps {
   screen: GameScreenState;
@@ -22,6 +30,7 @@ interface MenuOverlaysProps {
   difficulty: DifficultyMode;
   isMuted: boolean;
   lastResult: LevelResult | null;
+  progression: SavedProgression;
   onSelectLevel: (levelId: number) => void;
   onSelectDifficulty: (difficulty: DifficultyMode) => void;
   onStartGame: (levelId: number) => void;
@@ -30,6 +39,7 @@ interface MenuOverlaysProps {
   onMainMenu: () => void;
   onToggleMute: () => void;
   onOpenAudioSettings: () => void;
+  onOpenArchive: () => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -67,6 +77,7 @@ export function MenuOverlays({
   difficulty,
   isMuted,
   lastResult,
+  progression,
   onSelectLevel,
   onSelectDifficulty,
   onStartGame,
@@ -75,6 +86,7 @@ export function MenuOverlays({
   onMainMenu,
   onToggleMute,
   onOpenAudioSettings,
+  onOpenArchive,
 }: MenuOverlaysProps) {
   const [showInstructions, setShowInstructions] = useState(false);
 
@@ -101,6 +113,16 @@ export function MenuOverlays({
             WHISPER HALL
           </span>
           <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenArchive}
+              className="flex h-10 items-center gap-2 border border-slate-700/80 bg-[#0E121B]/80 px-3 text-xs font-medium text-slate-200 transition-colors hover:border-sky-400/70 hover:text-white whitespace-nowrap shrink-0"
+            >
+              <Archive className="h-4 w-4 text-violet-300" />
+              <span>
+                Endings ({progression.unlockedEndings.length}/{ENDING_ORDER.length})
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => setShowInstructions(true)}
@@ -214,6 +236,8 @@ export function MenuOverlays({
             <div className="mt-3 grid gap-4 md:grid-cols-3">
               {LEVEL_METADATA.map((lvl) => {
                 const isSelected = selectedLevel === lvl.id;
+                const isCleared = progression.completedLevels.includes(lvl.id);
+                const bestTime = progression.bestTimes[lvl.id];
                 return (
                   <button
                     key={lvl.id}
@@ -231,7 +255,18 @@ export function MenuOverlays({
                     <div>
                       <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                         <span>{lvl.difficulty}</span>
-                        <span>{lvl.timeLabel}</span>
+                        {isCleared ? (
+                          <span className="inline-flex items-center gap-1 font-mono-tabular text-emerald-400 font-semibold">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>
+                              {bestTime !== undefined
+                                ? `Cleared · ${formatDuration(bestTime)}`
+                                : 'Cleared'}
+                            </span>
+                          </span>
+                        ) : (
+                          <span>{lvl.timeLabel}</span>
+                        )}
                       </div>
                       <h3 className="font-display mt-2 text-lg font-semibold uppercase text-white">
                         {lvl.name}
@@ -242,7 +277,11 @@ export function MenuOverlays({
                     </div>
                     <div className="mt-4 flex items-center justify-between text-xs font-medium">
                       <span className={isSelected ? 'text-sky-300' : 'text-slate-300 group-hover:text-sky-300'}>
-                        {isSelected ? 'Enter Selected Sector' : 'Play Sector'}
+                        {isCleared
+                          ? 'Replay Sector'
+                          : isSelected
+                            ? 'Enter Selected Sector'
+                            : 'Play Sector'}
                       </span>
                       <ArrowRight
                         className={`h-4 w-4 transition-transform group-hover:translate-x-1 ${
@@ -443,23 +482,45 @@ export function MenuOverlays({
           </p>
 
           {lastResult && (
-            <div className="mt-5 grid grid-cols-3 gap-3 border-y border-slate-800 py-4 text-xs">
-              <div>
-                <div className="text-slate-400">Clear Time</div>
-                <div className="font-mono-tabular mt-1 text-base font-semibold text-white">
-                  {formatDuration(lastResult.elapsedTime)}
+            <div className="mt-5 space-y-3 border-y border-slate-800 py-4 text-xs">
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <div className="text-slate-400">Clear Time</div>
+                  <div className="font-mono-tabular mt-1 text-base font-semibold text-white">
+                    {formatDuration(lastResult.elapsedTime)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Health Left</div>
+                  <div className="font-mono-tabular mt-1 text-base font-semibold text-sky-300">
+                    {lastResult.healthRemaining}/100
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Difficulty</div>
+                  <div className="mt-1 text-sm font-semibold text-slate-200">
+                    {formatDifficultyLabel(lastResult.difficulty)}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="text-slate-400">Health Left</div>
-                <div className="font-mono-tabular mt-1 text-base font-semibold text-sky-300">
-                  {lastResult.healthRemaining}/100
+              <div className="grid grid-cols-3 gap-3 border-t border-slate-800/70 pt-3">
+                <div>
+                  <div className="text-slate-400">Evidence</div>
+                  <div className="font-mono-tabular mt-0.5 font-semibold text-violet-300">
+                    {lastResult.evidenceCollectedIds?.length ?? 0}/{lastResult.evidenceTotal ?? 0}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <div className="text-slate-400">Difficulty</div>
-                <div className="mt-1 text-sm font-semibold text-slate-200">
-                  {formatDifficultyLabel(lastResult.difficulty)}
+                <div>
+                  <div className="text-slate-400">UV Clues</div>
+                  <div className="font-mono-tabular mt-0.5 font-semibold text-sky-300">
+                    {lastResult.cluesDiscovered ?? 0}/{lastResult.totalClues ?? 0}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-400">Objectives</div>
+                  <div className="font-mono-tabular mt-0.5 font-semibold text-emerald-300">
+                    {lastResult.objectivesCompleted ?? 0}/{lastResult.objectivesTotal ?? 0}
+                  </div>
                 </div>
               </div>
             </div>

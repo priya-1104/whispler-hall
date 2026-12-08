@@ -349,6 +349,21 @@ export function GameHUD({
                 ) : (
                   <span className="text-slate-400">Training · Untimed</span>
                 )}
+                {hud.totalEvidence > 0 && (
+                  <>
+                    <span className="mx-1.5 text-slate-600">·</span>
+                    <span
+                      className={
+                        hud.evidenceCollected >= hud.totalEvidence
+                          ? 'text-violet-300 font-semibold'
+                          : 'text-slate-400'
+                      }
+                      title="Evidence Dossiers & UV Clues found in this sector"
+                    >
+                      Files {hud.evidenceCollected}/{hud.totalEvidence} · UV {hud.cluesDiscovered}/{hud.totalClues}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>

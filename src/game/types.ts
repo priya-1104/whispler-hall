@@ -4,7 +4,15 @@ export type GameScreenState =
   | 'PAUSED'
   | 'PUZZLE'
   | 'VICTORY'
-  | 'GAME_OVER';
+  | 'GAME_OVER'
+  | 'ENDING_CINEMATIC'
+  | 'ENDING_SUMMARY';
+
+export type EndingId =
+  | 'NORMAL_ESCAPE'
+  | 'SECRET_ESCAPE'
+  | 'BAD_ENDING'
+  | 'TRUE_ENDING';
 
 export type WhisperDirection = 'LEFT' | 'RIGHT' | 'FORWARD' | 'BACKWARD';
 
@@ -196,7 +204,24 @@ export interface DecoyItem {
   collected: boolean;
 }
 
+export interface EvidenceItem {
+  id: string;
+  title: string;
+  summary: string;
+  roomLabel: string;
+  x: number;
+  y: number;
+  collected: boolean;
+}
+
+export interface SecretHatch extends Rect {
+  id: string;
+  label: string;
+  requiredEvidenceId: string;
+}
+
 export interface BloodStain {
+  id?: string;
   x: number;
   y: number;
   rx: number;
@@ -204,6 +229,7 @@ export interface BloodStain {
   angle: number;
   clueText?: string;
   hiddenUntilLit?: boolean;
+  discovered?: boolean;
 }
 
 export interface RoomLabel {
@@ -262,6 +288,8 @@ export interface LevelConfig {
   batteryPickups?: BatteryPickup[];
   recoveryItems?: RecoveryItem[];
   decoyPickups?: DecoyItem[];
+  evidenceItems?: EvidenceItem[];
+  secretHatch?: SecretHatch;
   hidingSpots?: HidingSpot[];
   powerPanel?: PowerPanel;
   bloodStains?: BloodStain[];
@@ -311,7 +339,13 @@ export interface HudSnapshot {
   monsterState: MonsterAlertState | null;
   difficulty: DifficultyMode;
   jumpScareAlpha: number;
+  evidenceCollected: number;
+  totalEvidence: number;
+  cluesDiscovered: number;
+  totalClues: number;
 }
+
+export type EscapeRouteKind = 'MAIN_EXIT' | 'SECRET_HATCH' | 'DEFEAT';
 
 export interface LevelResult {
   levelId: number;
@@ -322,4 +356,27 @@ export interface LevelResult {
   reason?: string;
   cardsCollected?: number;
   totalCards?: number;
+  endingId?: EndingId;
+  isNewEnding?: boolean;
+  evidenceCollectedIds?: string[];
+  evidenceTitles?: string[];
+  evidenceTotal?: number;
+  cluesDiscovered?: number;
+  totalClues?: number;
+  objectivesCompleted?: number;
+  objectivesTotal?: number;
+  completedObjectiveLabels?: string[];
+  escapeRoute?: EscapeRouteKind;
+}
+
+export interface SavedProgression {
+  version: number;
+  unlockedEndings: EndingId[];
+  endingUnlockTimes: Partial<Record<EndingId, string>>;
+  unlockedLevels: number[];
+  completedLevels: number[];
+  bestTimes: Record<number, number>;
+  discoveredEvidenceIds: string[];
+  discoveredClueIds: string[];
+  totalRuns: number;
 }

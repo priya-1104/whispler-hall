@@ -1606,6 +1606,86 @@ export class HorrorAudioEngine {
     });
   }
 
+  public playEvidencePickup(): void {
+    if (!this.canTrigger('evidence_pickup', 250, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.5);
+
+    [523.25, 659.25, 987.77].forEach((freq, i) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      const t = now + i * 0.07;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(0.14, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.32);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.34);
+    });
+  }
+
+  public playCluePing(): void {
+    if (!this.canTrigger('clue_ping', 550, true)) return;
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(0.3);
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1046.5, now);
+    osc.frequency.exponentialRampToValueAtTime(1318.5, now + 0.14);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.08, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  public playEndingCue(
+    endingId: 'NORMAL_ESCAPE' | 'SECRET_ESCAPE' | 'BAD_ENDING' | 'TRUE_ENDING'
+  ): void {
+    if (!this.canTrigger('ending_cue', 400, true)) return;
+    if (!this.ctx || !this.musicGain) return;
+    const now = this.ctx.currentTime;
+    this.reserveVoice(2.4);
+
+    const chord =
+      endingId === 'TRUE_ENDING'
+        ? [261.63, 329.63, 392.0, 523.25, 659.25]
+        : endingId === 'SECRET_ESCAPE'
+          ? [220.0, 261.63, 329.63, 493.88]
+          : endingId === 'BAD_ENDING'
+            ? [110.0, 116.54, 155.56]
+            : [196.0, 246.94, 293.66, 392.0];
+
+    chord.forEach((freq, idx) => {
+      if (!this.ctx || !this.musicGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = endingId === 'BAD_ENDING' ? 'sawtooth' : 'triangle';
+      const t = now + idx * (endingId === 'BAD_ENDING' ? 0.18 : 0.12);
+      osc.frequency.setValueAtTime(freq, t);
+      if (endingId === 'BAD_ENDING') {
+        osc.frequency.linearRampToValueAtTime(freq * 0.88, t + 1.4);
+      }
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(endingId === 'BAD_ENDING' ? 0.1 : 0.12, t + 0.15);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 2.1);
+      osc.connect(gain);
+      gain.connect(this.musicGain);
+      osc.start(t);
+      osc.stop(t + 2.15);
+    });
+  }
+
   // ==================== DYNAMIC WEATHER AUDIO ====================
 
   public setStormAmbience(
